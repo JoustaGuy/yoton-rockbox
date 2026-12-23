@@ -1,0 +1,214 @@
+From a629aa8810d5bf60d4a4b35e9a457623b8cc0eea Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: dual-ADC button chords, Blackjack keymap, gate
+ ATJ_TRACE writes
+
+- Decode ADC1 and ADC2 resistor ladders independently (btn |= ...) so
+  two-button chords across both ladders work.
+- Add YOTON_YM03 button mapping to apps/plugins/blackjack.c.
+- Guard SRAM3 ATJ_TRACE debug writes behind #ifdef YM03_DEBUG_TRACE.
+---
+ apps/plugins/blackjack.c                      | 16 +++++++++
+ firmware/target/arm/atj2157/pager-atj2157.c   | 14 ++++++++
+ firmware/target/arm/atj2157/system-atj2157.c  |  6 +++-
+ .../arm/atj2157/yotonym03/button-yotonym03.c  | 35 ++++++++++---------
+ 4 files changed, 53 insertions(+), 18 deletions(-)
+
+diff --git a/apps/plugins/blackjack.c b/apps/plugins/blackjack.c
+index f489af39..a9140cb4 100644
+--- a/apps/plugins/blackjack.c
++++ b/apps/plugins/blackjack.c
+@@ -406,6 +406,22 @@ enum {
+ #define BJACK_RIGHT         BUTTON_RIGHT
+ #define BJACK_LEFT          BUTTON_LEFT
+ 
++#elif defined(YOTON_YM03)
++#define BJACK_SELECT_NAME   "SELECT"
++#define BJACK_STAY_NAME     "RIGHT"
++#define BJACK_QUIT_NAME     "BACK"
++#define BJACK_DOUBLE_NAME   "LEFT"
++#define BJACK_SELECT        BUTTON_SELECT
++#define BJACK_QUIT          BUTTON_BACK
++#define BJACK_STAY          BUTTON_RIGHT
++#define BJACK_DOUBLEDOWN    BUTTON_LEFT
++#define BJACK_MAX           BUTTON_VOL_UP
++#define BJACK_MIN           BUTTON_VOL_DOWN
++#define BJACK_UP            BUTTON_UP
++#define BJACK_DOWN          BUTTON_DOWN
++#define BJACK_RIGHT         BUTTON_RIGHT
++#define BJACK_LEFT          BUTTON_LEFT
++
+ #elif CONFIG_KEYPAD == HM60X_PAD
+ #define BJACK_SELECT_NAME   "SELECT"
+ #define BJACK_STAY_NAME     "UP+POWER"
+diff --git a/firmware/target/arm/atj2157/pager-atj2157.c b/firmware/target/arm/atj2157/pager-atj2157.c
+index ce3414c1..0f2a2696 100644
+--- a/firmware/target/arm/atj2157/pager-atj2157.c
++++ b/firmware/target/arm/atj2157/pager-atj2157.c
+@@ -244,14 +244,18 @@ int pager_init(uint32_t nor_store)
+             break;
+         if (tries == 4)
+         {
++#ifdef YM03_DEBUG_TRACE
+             ATJ_TRACE[TR_HDR0] = hdr[0];
+             ATJ_TRACE[TR_HDR1] = hdr[1];
++#endif
+             return -2;
+         }
+     }
++#ifdef YM03_DEBUG_TRACE
+     ATJ_TRACE[TR_HDR0] = hdr[0];
+     ATJ_TRACE[TR_HDR1] = hdr[1];
+     ATJ_TRACE[TR_HDR2] = hdr[2];
++#endif
+     pager_ncode = hdr[1];
+     pager_nro = hdr[2];
+     pager_base = nor_store + PAGE_SIZE;
+@@ -295,7 +299,9 @@ int pager_init(uint32_t nor_store)
+         }
+         if (!nor_dma_ok)
+             CMU_SPICLK = old;
++#ifdef YM03_DEBUG_TRACE
+         ATJ_TRACE[TR_FREE + 6] = CMU_SPICLK;
++#endif
+         pager_dma_used = nor_dma_ok;
+     }
+ 
+@@ -341,6 +347,7 @@ void pager_fault(uint32_t *frame)
+         /* stacked xPSR exception number 0: the fault came from thread mode */
+         pager_poll_ok = (frame[7] & 0x1ff) == 0 && basepri == 0 && primask == 0;
+     }
++#ifdef YM03_DEBUG_TRACE
+     {
+         /* first faults after boot: {addr, pc, lr} for bring-up debugging */
+         uint32_t k = ATJ_TRACE[TR_FREE + 20];
+@@ -352,6 +359,7 @@ void pager_fault(uint32_t *frame)
+             ATJ_TRACE[TR_FREE + 20] = k + 1;
+         }
+     }
++#endif
+     SCB_CFSR = cfsr & 0xff;                                 /* clear MMFSR */
+ 
+     uint32_t nor, slot, region, phys, va, sidx, spage, xn;
+@@ -371,7 +379,9 @@ void pager_fault(uint32_t *frame)
+         pager_stats.code_faults++;
+         if (page < 64)
+             pager_page_faults[page]++;
++#ifdef YM03_DEBUG_TRACE
+         ATJ_TRACE[TR_CODE_FAULTS] = pager_stats.code_faults;
++#endif
+     }
+     else if (addr >= RO_WIN && addr < RO_WIN_END)
+     {
+@@ -389,7 +399,9 @@ void pager_fault(uint32_t *frame)
+         pager_stats.ro_faults++;
+         if (page < 64)
+             pager_page_faults[64 + page]++;
++#ifdef YM03_DEBUG_TRACE
+         ATJ_TRACE[TR_RO_FAULTS] = pager_stats.ro_faults;
++#endif
+     }
+     else
+         goto fatal;
+@@ -460,7 +472,9 @@ void pager_fault(uint32_t *frame)
+         }
+     }
+     region = 1 + r;
++#ifdef YM03_DEBUG_TRACE
+     ATJ_TRACE[TR_LAST_ADDR] = addr;
++#endif
+     if (pager_log && pager_log_ro_only && (xn || pager_log_ro_only == 2))
+     {
+         /* ring of {addr, pc}; pager_log_n counts all */
+diff --git a/firmware/target/arm/atj2157/system-atj2157.c b/firmware/target/arm/atj2157/system-atj2157.c
+index a4a5ab7e..bb16e388 100644
+--- a/firmware/target/arm/atj2157/system-atj2157.c
++++ b/firmware/target/arm/atj2157/system-atj2157.c
+@@ -118,10 +118,12 @@ void atj_pager_early_init(void)
+      * Lazy FP stacking (FPCCR reset default) keeps interrupts cheap. */
+     *(volatile uint32_t *)0xe000ed88 |= 0xfu << 20;
+     asm volatile ("dsb\n isb" ::: "memory");
++#ifdef YM03_DEBUG_TRACE
+     for (int i = 0; i < 64; i++)
+         ATJ_TRACE[i] = 0;
+     ATJ_TRACE[TR_MAGIC] = ATJ_TRACE_MAGIC;
+     ATJ_TRACE[TR_STAGE] = 1;
++#endif
+     atj_set_priorities();
+     int rc = pager_init(PAGER_NOR_STORE);
+     if (*(volatile uint32_t *)0x137fe8 == 0x524c4146 &&      /* "FALR" */
+@@ -138,8 +140,10 @@ void atj_pager_early_init(void)
+         pager_log_ro_only = true;
+         pager_log = &h[2];
+     }
++#ifdef YM03_DEBUG_TRACE
+     ATJ_TRACE[TR_PAGER_RC] = rc;
+     ATJ_TRACE[TR_STAGE] = 2;
++#endif
+     if (rc < 0)
+     {
+         /* no page store: nothing can run. Let the watchdog reset us. */
+@@ -235,7 +239,7 @@ void pager_bad_fault(uint32_t *frame)
+ 
+ void system_init(void)
+ {
+-#ifndef BOOTLOADER
++#if !defined(BOOTLOADER) && defined(YM03_DEBUG_TRACE)
+     ATJ_TRACE[TR_STAGE] = 3;
+ #endif
+     atj_set_priorities();
+diff --git a/firmware/target/arm/atj2157/yotonym03/button-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/button-yotonym03.c
+index 3d7fd39a..68ceaee4 100644
+--- a/firmware/target/arm/atj2157/yotonym03/button-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/button-yotonym03.c
+@@ -47,28 +47,29 @@ void button_init_device(void)
+ static int button_decode(void)
+ {
+     unsigned a1 = ADC1, a2 = ADC2;
++    int btn = 0;
+ 
+     if (a1 < 60)
+-        return BUTTON_BACK;
+-    if (a1 < 200)
+-        return BUTTON_RIGHT;
+-    if (a1 < 310)
+-        return BUTTON_VOL_UP;
+-    if (a1 < 550)
+-        return BUTTON_VOL_DOWN;
++        btn |= BUTTON_BACK;
++    else if (a1 < 200)
++        btn |= BUTTON_RIGHT;
++    else if (a1 < 310)
++        btn |= BUTTON_VOL_UP;
++    else if (a1 < 550)
++        btn |= BUTTON_VOL_DOWN;
+ 
+     if (a2 < 70)
+-        return BUTTON_MENU;
+-    if (a2 < 210)
+-        return BUTTON_LEFT;
+-    if (a2 < 350)
+-        return BUTTON_DOWN;
+-    if (a2 < 490)
+-        return BUTTON_SELECT;
+-    if (a2 < 700)
+-        return BUTTON_UP;
++        btn |= BUTTON_MENU;
++    else if (a2 < 210)
++        btn |= BUTTON_LEFT;
++    else if (a2 < 350)
++        btn |= BUTTON_DOWN;
++    else if (a2 < 490)
++        btn |= BUTTON_SELECT;
++    else if (a2 < 700)
++        btn |= BUTTON_UP;
+ 
+-    return 0;
++    return btn;
+ }
+ 
+ /*
+-- 
+2.53.0
+

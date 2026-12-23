@@ -1,0 +1,86 @@
+From 06f1f998c6d21b4282806a13b8336030b7f93bc8 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: drop software tone controls and software resampler
+ (keep native 8-48 kHz)
+
+---
+ apps/menus/sound_menu.c            |  4 ++--
+ firmware/export/config/yotonym03.h |  3 ++-
+ lib/rbcodec/dsp/resample.c         | 20 ++++++++++++++++++++
+ 3 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/apps/menus/sound_menu.c b/apps/menus/sound_menu.c
+index 61d16f4c..6a11cb51 100644
+--- a/apps/menus/sound_menu.c
++++ b/apps/menus/sound_menu.c
+@@ -156,7 +156,7 @@ MENUITEM_SETTING(power_mode, &global_settings.power_mode, NULL);
+               &crossfeed, &crossfeed_direct_gain, &crossfeed_cross_gain,
+               &crossfeed_hf_attenuation, &crossfeed_hf_cutoff);
+ 
+-#ifdef HAVE_PITCHCONTROL
++#if defined(HAVE_PITCHCONTROL) && !defined(DISABLE_RESAMPLE)
+ static int timestretch_callback(int action,
+                                 const struct menu_item_ex *this_item,
+                                 struct gui_synclist *this_list)
+@@ -264,7 +264,7 @@ MAKE_MENU(sound_settings, ID2P(LANG_SOUND_SETTINGS), NULL, Icon_Audio,
+ #endif
+           ,&crossfeed_menu, &equalizer_menu, &dithering_enabled
+           ,&surround_menu, &pbe_menu, &afr_enabled
+-#ifdef HAVE_PITCHCONTROL
++#if defined(HAVE_PITCHCONTROL) && !defined(DISABLE_RESAMPLE)
+           ,&timestretch_enabled
+ #endif
+           ,&compressor_menu
+diff --git a/firmware/export/config/yotonym03.h b/firmware/export/config/yotonym03.h
+index 7073abc9..28d71330 100644
+--- a/firmware/export/config/yotonym03.h
++++ b/firmware/export/config/yotonym03.h
+@@ -71,7 +71,8 @@
+                          SAMPR_CAP_24 | SAMPR_CAP_22 | SAMPR_CAP_16 | \
+                          SAMPR_CAP_12 | SAMPR_CAP_11 | SAMPR_CAP_8)
+ #define HAVE_ATJ2157_CODEC
+-#define HAVE_SW_TONE_CONTROLS
++/* ATJ2157 DAC natively supports all 8-48 kHz rates; omit software resampler */
++#define DISABLE_RESAMPLE
+ 
+ /* Small-memory tuning (320 KiB SRAM): only the ISO-8859 codepage tables */
+ #define MAX_CP_TABLE_SIZE   256  /* 8-bit codepages only */
+diff --git a/lib/rbcodec/dsp/resample.c b/lib/rbcodec/dsp/resample.c
+index 11cae936..efe921b2 100644
+--- a/lib/rbcodec/dsp/resample.c
++++ b/lib/rbcodec/dsp/resample.c
+@@ -28,6 +28,25 @@
+ #include "resample.h"
+ #include <string.h>
+ 
++#ifdef DISABLE_RESAMPLE
++void dsp_resample_init(struct dsp_config *dsp, unsigned int dsp_id)
++{
++    (void)dsp;
++    (void)dsp_id;
++}
++
++static intptr_t resample_configure(struct dsp_proc_entry *this,
++                                   struct dsp_config *dsp,
++                                   unsigned int setting,
++                                   intptr_t value)
++{
++    (void)this; (void)dsp; (void)setting; (void)value;
++    return 0;
++}
++
++DSP_PROC_DB_ENTRY(RESAMPLE, resample_configure);
++#else /* !DISABLE_RESAMPLE */
++
+ /**
+  * Linear interpolation resampling that introduces a one sample delay because
+  * of our inability to look into the future at the end of a frame.
+@@ -344,3 +363,4 @@ static intptr_t resample_configure(struct dsp_proc_entry *this,
+ /* Database entry */
+ DSP_PROC_DB_ENTRY(RESAMPLE,
+                   resample_configure);
++#endif /* !DISABLE_RESAMPLE */
+-- 
+2.53.0
+

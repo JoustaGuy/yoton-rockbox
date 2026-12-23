@@ -1,0 +1,321 @@
+From b120fa18a8e4557fa98861ec6078fe00416e325d Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: disable voice/talk subsystem and move
+ scroll/backlight stacks to SRAM3
+
+---
+ apps/menus/settings_menu.c          |   7 +-
+ apps/talk.c                         | 156 +++++++++++++++++++++++++++-
+ apps/voice_thread.c                 |  36 ++++++-
+ firmware/export/config/yotonym03.h  |   2 +
+ firmware/target/arm/atj2157/app.lds |   4 +
+ 5 files changed, 200 insertions(+), 5 deletions(-)
+
+diff --git a/apps/menus/settings_menu.c b/apps/menus/settings_menu.c
+index d82c445a..e8bbbba6 100644
+--- a/apps/menus/settings_menu.c
++++ b/apps/menus/settings_menu.c
+@@ -675,6 +675,7 @@ MAKE_MENU(autoresume_menu, ID2P(LANG_AUTORESUME),
+ 
+ /***********************************/
+ /*    VOICE MENU                   */
++#ifndef DISABLE_VOICE
+ static int talk_callback(int action,
+                          const struct menu_item_ex *this_item,
+                          struct gui_synclist *this_list);
+@@ -719,6 +720,7 @@ MAKE_MENU(voice_settings_menu, ID2P(LANG_VOICE), 0, Icon_Voice,
+           &talk_menu_item, &talk_dir_item, &talk_dir_clip_item,
+           &talk_file_item, &talk_file_clip_item, &talk_filetype_item,
+           &talk_battery_level_item, &talk_mixer_amp_item);
++#endif /* !DISABLE_VOICE */
+ /*    VOICE MENU                   */
+ /***********************************/
+ 
+@@ -850,7 +852,10 @@ MAKE_MENU(settings_menu_item, ID2P(LANG_GENERAL_SETTINGS), 0,
+ #ifdef HAVE_TAGCACHE
+           &autoresume_menu,
+ #endif
+-          &browse_langs, &voice_settings_menu,
++          &browse_langs,
++#ifndef DISABLE_VOICE
++          &voice_settings_menu,
++#endif
+           );
+ /*    SETTINGS MENU                */
+ /***********************************/
+diff --git a/apps/talk.c b/apps/talk.c
+index 9fcb12c3..83e07eac 100644
+--- a/apps/talk.c
++++ b/apps/talk.c
+@@ -24,6 +24,157 @@
+ 
+ #include <stdio.h>
+ #include <stddef.h>
++#include <string.h>
++#include "config.h"
++#include "talk.h"
++
++const char* const dir_thumbnail_name = "_dirname.talk";
++const char* const file_thumbnail_ext = ".talk";
++
++#ifdef DISABLE_VOICE
++
++void talk_buffer_set_policy(int policy) { (void)policy; }
++void talk_init(void) {}
++
++int talk_id(int32_t id, bool enqueue)
++{
++    (void)id;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_idarray(const long *idarray, bool enqueue)
++{
++    (void)idarray;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_file(const char *root, const char *dir, const char *file,
++              const char *ext, const long *prefix_ids, bool enqueue)
++{
++    (void)root;
++    (void)dir;
++    (void)file;
++    (void)ext;
++    (void)prefix_ids;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_file_or_spell(const char *dirname, const char *filename,
++                       const long *prefix_ids, bool enqueue)
++{
++    (void)dirname;
++    (void)filename;
++    (void)prefix_ids;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_dir_or_spell(const char *filename,
++                      const long *prefix_ids, bool enqueue)
++{
++    (void)filename;
++    (void)prefix_ids;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_fullpath(const char *path, bool enqueue)
++{
++    (void)path;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_number(long n, bool enqueue)
++{
++    (void)n;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_value(long n, int unit, bool enqueue)
++{
++    (void)n;
++    (void)unit;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_value_decimal(long n, int unit, int decimals, bool enqueue)
++{
++    (void)n;
++    (void)unit;
++    (void)decimals;
++    (void)enqueue;
++    return 0;
++}
++
++int talk_spell(const char *spell, bool enqueue)
++{
++    (void)spell;
++    (void)enqueue;
++    return 0;
++}
++
++void talk_setting(const void *global_settings_variable)
++{
++    (void)global_settings_variable;
++}
++
++void talk_disable(bool disable) { (void)disable; }
++void talk_force_shutup(void) {}
++void talk_shutup(void) {}
++
++void talk_fractional(char *tbuf, int value, int unit)
++{
++    (void)tbuf;
++    (void)value;
++    (void)unit;
++}
++
++void talk_time(const struct tm *tm, bool enqueue)
++{
++    (void)tm;
++    (void)enqueue;
++}
++
++void talk_date(const struct tm *tm, bool enqueue)
++{
++    (void)tm;
++    (void)enqueue;
++}
++
++#ifdef HAVE_MULTIVOLUME
++int talk_volume_id(int volume)
++{
++    (void)volume;
++    return 0;
++}
++#endif
++
++int talk_time_intervals(long time, int unit_idx, bool enqueue)
++{
++    (void)time;
++    (void)unit_idx;
++    (void)enqueue;
++    return 0;
++}
++
++void talk_force_enqueue_next(void) {}
++void talk_announce_voice_invalid(void) {}
++
++bool talk_get_debug_data(struct talk_debug_data *data)
++{
++    memset(data, 0, sizeof(*data));
++    data->status = TALK_STATUS_ERR_NOFILE;
++    return false;
++}
++
++#else /* !DISABLE_VOICE */
++
+ #include "string-extra.h"
+ #include "file.h"
+ #include "system.h"
+@@ -35,7 +186,6 @@
+ #include "audio.h"
+ #include "lang.h"
+ #include "language.h"
+-#include "talk.h"
+ #include "metadata.h"
+ /*#define LOGF_ENABLE*/
+ #include "logf.h"
+@@ -55,8 +205,6 @@
+ #endif
+ 
+ #define QUEUE_MASK (QUEUE_SIZE-1)
+-const char* const dir_thumbnail_name = "_dirname.talk";
+-const char* const file_thumbnail_ext = ".talk";
+ 
+ /***************** Functional Macros *****************/
+ 
+@@ -1771,3 +1919,5 @@ bool talk_get_debug_data(struct talk_debug_data *data)
+ 
+     return true;
+ }
++
++#endif /* !DISABLE_VOICE */
+diff --git a/apps/voice_thread.c b/apps/voice_thread.c
+index 81754497..dc2890f0 100644
+--- a/apps/voice_thread.c
++++ b/apps/voice_thread.c
+@@ -18,13 +18,45 @@
+  *
+  ****************************************************************************/
+ 
++#include <stddef.h>
+ #include "config.h"
++#include "voice_thread.h"
++
++#ifdef DISABLE_VOICE
++
++void voice_play_data(const void *start, size_t size,
++                     voice_play_callback_t get_more)
++{
++    (void)start;
++    (void)size;
++    (void)get_more;
++}
++
++void voice_play_stop(void) {}
++void voice_wait(void) {}
++void voice_stop(void) {}
++void voice_thread_init(void) {}
++void voice_thread_kill(void) {}
++
++void voice_set_mixer_level(int percent)
++{
++    (void)percent;
++}
++
++#ifdef HAVE_PRIORITY_SCHEDULING
++void voice_thread_set_priority(int priority)
++{
++    (void)priority;
++}
++#endif
++
++#else /* !DISABLE_VOICE */
++
+ #include "system.h"
+ #include "kernel.h"
+ #include "core_alloc.h"
+ #include "thread.h"
+ #include "appevents.h"
+-#include "voice_thread.h"
+ #include "talk.h"
+ #include "dsp_core.h"
+ #include "pcm.h"
+@@ -614,3 +646,5 @@ void voice_thread_set_priority(int priority)
+     thread_set_priority(voice_thread_id, priority);
+ }
+ #endif
++
++#endif /* !DISABLE_VOICE */
+diff --git a/firmware/export/config/yotonym03.h b/firmware/export/config/yotonym03.h
+index 4a118e97..8566b0e5 100644
+--- a/firmware/export/config/yotonym03.h
++++ b/firmware/export/config/yotonym03.h
+@@ -81,6 +81,8 @@
+ #define PCM_PLAY_DBL_BUF_SAMPLES 256
+ /* no room for a loadable language: the built-in English strings are used */
+ #define TARGET_MAX_LANGUAGE_SIZE 4
++/* no room for the Speex voice/talk subsystem in 320 KiB SRAM */
++#define DISABLE_VOICE
+ 
+ /* Button defines */
+ #define CONFIG_KEYPAD YOTON_YM03_PAD
+diff --git a/firmware/target/arm/atj2157/app.lds b/firmware/target/arm/atj2157/app.lds
+index 594a766b..3e45f55e 100644
+--- a/firmware/target/arm/atj2157/app.lds
++++ b/firmware/target/arm/atj2157/app.lds
+@@ -56,8 +56,12 @@ SECTIONS
+         *codec_thread.o(.bss.codec_stack)
+         *audio_thread.o(.bss.audio_stack)
+         *buffering.o(.bss.buffering_stack)
++#ifndef DISABLE_VOICE
+         *voice_thread.o(.bss.voice_stack)
++#endif
+         *libfirmware.a:storage.o(.bss.storage_thread_stack)
++        *libfirmware.a:scroll_engine.o(.bss.scroll_stack*)
++        *libfirmware.a:backlight.o(.bss.backlight_stack)
+         *(.sram3*);
+         /* exception stack (MSP); crt0 enables SRAM3 before using it.
+          * 0.25 KiB used at most (measured) */
+-- 
+2.53.0
+

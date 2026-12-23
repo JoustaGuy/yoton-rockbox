@@ -1,0 +1,149 @@
+From 444cf228723c456cf4d8056ef520ccb95f4af43f Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: disable BiDi RTL buffer and right-size small-RAM
+ BSS tables
+
+---
+ apps/filetypes.c                   |  6 ++++++
+ apps/playlist_viewer.c             |  4 ++++
+ firmware/bidi.c                    | 17 +++++++++++++----
+ firmware/export/config/yotonym03.h |  1 +
+ firmware/include/fs_defines.h      |  5 ++++-
+ firmware/usb.c                     |  4 ++++
+ 6 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/apps/filetypes.c b/apps/filetypes.c
+index 91f55e70..dcdbae05 100644
+--- a/apps/filetypes.c
++++ b/apps/filetypes.c
+@@ -41,9 +41,15 @@
+ #include "logf.h"
+ 
+ /* max filetypes (plugins & icons stored here) */
++#if MEMORYSIZE < 2
++#define MAX_FILETYPES 112
++/* max viewer plugins */
++#define MAX_VIEWERS 24
++#else
+ #define MAX_FILETYPES 192
+ /* max viewer plugins */
+ #define MAX_VIEWERS 56
++#endif
+ 
+ static void fill_from_builtin(const char*,int) INIT_ATTR;
+ static void read_builtin_types_init(void) INIT_ATTR;
+diff --git a/apps/playlist_viewer.c b/apps/playlist_viewer.c
+index 94539ce0..7b489536 100644
+--- a/apps/playlist_viewer.c
++++ b/apps/playlist_viewer.c
+@@ -60,7 +60,11 @@
+ #endif
+ 
+ /* Maximum number of tracks we can have loaded at one time                   */
++#if MEMORYSIZE < 2
++#define MAX_PLAYLIST_ENTRIES 32
++#else
+ #define MAX_PLAYLIST_ENTRIES 200
++#endif
+ 
+ /* Maximum file name length in name buffer                                   */
+ #define MAX_NAME_SZ (sizeof ((struct playlist_track_info *)0)->filename)
+diff --git a/firmware/bidi.c b/firmware/bidi.c
+index 1fbc8f1d..d5296d44 100644
+--- a/firmware/bidi.c
++++ b/firmware/bidi.c
+@@ -47,7 +47,15 @@
+ #define _ispunct(c) ((c) < 0x80 && ispunct((int)(c)))
+ #define XOR(a,b) ((a||b) && !(a&&b))
+ 
++#if defined(BOOTLOADER) || defined(DISABLE_BIDI)
+ #ifndef BOOTLOADER
++bool text_is_rtl(const unsigned char *str)
++{
++    (void)str;
++    return false;
++}
++#endif
++#else /* !BOOTLOADER && !DISABLE_BIDI */
+ /* True if the first strongly-directional character of the string is RTL, i.e.
+  * the string should be laid out right-to-left. */
+ bool text_is_rtl(const unsigned char *str)
+@@ -156,13 +164,13 @@ static void arabjoin(ucschar_t *stringprt, int length)
+         }
+     }
+ }
+-#endif /* !BOOTLOADER */
++#endif /* !BOOTLOADER && !DISABLE_BIDI */
+ 
+ ucschar_t *bidi_l2v(const unsigned char *str, int orientation)
+ {
+     static ucschar_t utf_buf[SCROLL_LINE_SIZE];
+     ucschar_t *target, *tmp;
+-#ifndef BOOTLOADER
++#if !defined(BOOTLOADER) && !defined(DISABLE_BIDI)
+     static ucschar_t bidi_buf[SCROLL_LINE_SIZE];
+     ucschar_t *heb_str; /* *broken_str */
+     int block_start, block_end, block_type, block_length, i;
+@@ -180,11 +188,12 @@ ucschar_t *bidi_l2v(const unsigned char *str, int orientation)
+         str = utf8decode(str, target++);
+     *target = 0;
+ 
+-#ifdef BOOTLOADER
++#if defined(BOOTLOADER) || defined(DISABLE_BIDI)
+     (void)orientation;
++    (void)tmp;
+     return utf_buf;
+ 
+-#else /* !BOOTLOADER */
++#else /* !BOOTLOADER && !DISABLE_BIDI */
+     if (target == utf_buf) /* empty string */
+         return target;
+ 
+diff --git a/firmware/export/config/yotonym03.h b/firmware/export/config/yotonym03.h
+index 10f79c53..7073abc9 100644
+--- a/firmware/export/config/yotonym03.h
++++ b/firmware/export/config/yotonym03.h
+@@ -79,6 +79,7 @@
+ /* no room for a loadable language: the built-in English strings are used */
+ #define TARGET_MAX_LANGUAGE_SIZE 4
+ #define TARGET_CONST_LANGUAGE
++#define DISABLE_BIDI
+ /* no room for the Speex voice/talk subsystem in 320 KiB SRAM */
+ #define DISABLE_VOICE
+ 
+diff --git a/firmware/include/fs_defines.h b/firmware/include/fs_defines.h
+index 37fce5c8..89fbbe02 100644
+--- a/firmware/include/fs_defines.h
++++ b/firmware/include/fs_defines.h
+@@ -37,7 +37,10 @@
+ /* limits for number of open descriptors - if you increase these values, make
+    certain that the disk cache has enough available buffers */
+ 
+-#if MEMORYSIZE < 8
++#if MEMORYSIZE < 2
++#define MAX_OPEN_FILES  11
++#define MAX_OPEN_DIRS   6
++#elif MEMORYSIZE < 8
+ #define MAX_OPEN_FILES  11
+ #define MAX_OPEN_DIRS   12
+ #else
+diff --git a/firmware/usb.c b/firmware/usb.c
+index b5b55651..09b6ed24 100644
+--- a/firmware/usb.c
++++ b/firmware/usb.c
+@@ -107,7 +107,11 @@ void usb_set_mode(int mode)
+ #else
+ #define IAP_EXTRA_STACK 0
+ #endif
++#if MEMORYSIZE < 2
++static long usb_stack[(DEFAULT_STACK_SIZE*2 + IAP_EXTRA_STACK + USB_EXTRA_STACK)/sizeof(long)];
++#else
+ static long usb_stack[(DEFAULT_STACK_SIZE*4 + DUMP_BMP_LINESIZE + IAP_EXTRA_STACK + USB_EXTRA_STACK)/sizeof(long)];
++#endif
+ static const char usb_thread_name[] = "usb";
+ static unsigned int usb_thread_entry = 0;
+ static bool usb_monitor_enabled = false;
+-- 
+2.53.0
+

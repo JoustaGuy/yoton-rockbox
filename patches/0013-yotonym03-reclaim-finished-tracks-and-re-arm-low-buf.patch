@@ -1,0 +1,68 @@
+From f7b1e8d8b03022950bad854272a0d6299a477a75 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: reclaim finished tracks and re-arm low-buffer
+ event on MEMORYSIZE < 2
+
+When MEMORYSIZE < 2, audio_on_buffering(BUFFER_EVENT_BUFFER_LOW) returned
+early whenever the last queued audio handle still had bytes remaining.
+After an automatic track transition, the finished previous track's handles
+remained at the head of buffering.c's ring buffer (first_hid != current_hid),
+blocking the active track's write pointer after ~1 second of playback.
+Returning early without clearing the watermark also lost the one-shot
+BUFFER_EVENT_BUFFER_LOW listener for the rest of the track.
+
+Reclaim finished tracks via track_list_clear(TRACK_LIST_KEEP_NEW) whenever
+first_hid != current_hid, clear the watermark so the playback loop re-arms
+the one-shot low-buffer event, and enforce a safe minimum watermark floor
+above codec read requests on MEMORYSIZE < 2.
+---
+ apps/playback.c | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/apps/playback.c b/apps/playback.c
+index 79fb2e37..17eab0fb 100644
+--- a/apps/playback.c
++++ b/apps/playback.c
+@@ -1189,8 +1189,14 @@ static void audio_update_filebuf_watermark(int seconds)
+ #if MEMORYSIZE < 2
+     /* A second of high-bitrate audio can be more than the whole file
+        buffer: the buffer would then always read as low, and every
+-       low-buffer event throws away and reloads the queued tracks */
++       low-buffer event throws away and reloads the queued tracks.
++       Also enforce a floor above GUARD_BUFSIZE / codec read requests
++       so zero- or very-low-bitrate metadata cannot leave the watermark
++       below a codec's blocking read size. */
+     bytes = MIN(bytes, filebuflen / 4);
++    if (!id3 || !rbcodec_format_is_atomic(id3->codectype) ||
++        track_list_count() > 1)
++        bytes = MAX(bytes, MIN(4096, filebuflen / 8));
+ #endif
+ 
+     /* Actually setting zero disables the notification and we use that
+@@ -2589,11 +2595,21 @@ static void audio_on_buffering(int event)
+             /* While the last track's audio is still streaming in, no new
+                handle can go behind it: a rebuffer would only throw away and
+                reload the queued tracks (on a small buffer, many times a
+-               second) */
++               second).  Still reclaim any finished tracks before the current
++               track so they cannot block the ring buffer ahead of the active
++               handle's write pointer, and clear the watermark so the main
++               loop re-arms the one-shot low-buffer event for when this track
++               actually finishes buffering. */
+             struct track_info last;
+             if (track_list_last(0, &last) && last.audio_hid > 0 &&
+                 buf_handle_remaining(last.audio_hid) > 0)
++            {
++                if (track_list.first_hid != track_list.current_hid)
++                    track_list_clear(TRACK_LIST_KEEP_NEW);
++                else
++                    buf_set_watermark(0);
+                 return;
++            }
+         }
+ #endif
+ 
+-- 
+2.53.0
+

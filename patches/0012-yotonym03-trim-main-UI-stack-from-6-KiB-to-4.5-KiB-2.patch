@@ -1,0 +1,29 @@
+From 4f28007c8193151f9264ce6fc463c906589ff7df Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: trim main UI stack from 6 KiB to 4.5 KiB (2.5 KiB
+ measured peak)
+
+---
+ firmware/target/arm/atj2157/app.lds | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/firmware/target/arm/atj2157/app.lds b/firmware/target/arm/atj2157/app.lds
+index 3e45f55e..c19c8099 100644
+--- a/firmware/target/arm/atj2157/app.lds
++++ b/firmware/target/arm/atj2157/app.lds
+@@ -85,8 +85,10 @@ SECTIONS
+ 
+     .stack (NOLOAD) : ALIGN(8)
+     {
++        /* Main UI thread stack: measured peak 2,496 B under WPS + volume +
++         * browser stress test; 4.5 KiB leaves >2 KiB safety margin */
+         stackbegin = .;
+-        . += 0x1800;
++        . += 0x1200;
+         stackend = .;
+     } > SRAM0
+ 
+-- 
+2.53.0
+

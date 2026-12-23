@@ -1,0 +1,68 @@
+From 38807fe5ef178fa7312e01bc22d1646feff34b92 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 11:43:09 -0500
+Subject: [PATCH] yotonym03: match stock AUD_DEV.DRV DAC/PA registers and
+ 16-bit FIFO mode
+
+---
+ .../arm/atj2157/yotonym03/pcm-yotonym03.c     | 21 +++++++++++++------
+ 1 file changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/firmware/target/arm/atj2157/yotonym03/pcm-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/pcm-yotonym03.c
+index 93eb8f2c..50cdc790 100644
+--- a/firmware/target/arm/atj2157/yotonym03/pcm-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/pcm-yotonym03.c
+@@ -38,7 +38,7 @@
+ #define DMA_IRQ         31
+ #define NVIC_ISER0      ATJ_REG(0xe000e100)
+ #define NVIC_ICER0      ATJ_REG(0xe000e180)
+-#define DAC_VOLUME      0xc0                /* fixed analog level; Rockbox
++#define DAC_VOLUME      0xbf                /* vendor 0.0 dB ceiling; Rockbox
+                                                does software volume */
+ 
+ static int play_lock;
+@@ -106,11 +106,11 @@ static void dac_power_up(void)
+     udelay(10);
+     RMU_RST1 |= 1 | 4;
+ 
+-    /* vendor pop-free PA power-up (bank 0x4000) */
++    /* vendor pop-free PA power-up (AUD_DEV.DRV 0x31d6 + bank 0x5800) */
+     uint32_t mid = 0x7fffffff, step = 0xffffffffu / 4800, v = 0x7fffffff;
+-    DAC(0x28) |= 0x80;
++    DAC(0x28) = (DAC(0x28) | 0x80u | 0x08000000u) & ~(0x7000u | 0x30000u);
+     DAC(0x28) &= ~0x300u;
+-    DAC(0) |= 1; DAC(0) |= 0x100; DAC(0) |= 0x10; DAC(0) |= 2;
++    DAC(0) = (DAC(0) & ~0x0cu) | (2u << 2) | 0x113u;
+     DAC(0x28) |= 3; DAC(0x28) |= 0x14; DAC(0x28) |= 0x40;
+     DAC(4) = 0;
+     DAC(4) = (DAC(4) | 1) & ~0x36u;
+@@ -135,15 +135,24 @@ static void dac_power_up(void)
+     DAC(0x28) = (DAC(0x28) & ~0x30000u) | 0x10000;
+     DAC(0x28) |= 0x40000;
+     DAC(0x28) |= 0x300;
++    DAC(4) &= ~1u;
++
++    /* PA analog gain = 7 (vendor 0x329a) and analog bias/LDO (vendor 0x3424) */
++    DAC(0x28) = (DAC(0x28) & ~0x7000u) | (7u << 12);
++    DAC(0x2c) |= 0x808u;
++    DAC(0x30) = (DAC(0x30) & ~0x07007000u) | 0x06004000u;
+ 
+     /* volume, unmuted */
+     DAC(0x14) = (DAC(0x14) & ~0xff8ffu) | 0x33700 | DAC_VOLUME;
+     DAC(0x18) = (DAC(0x18) & ~0xff8ffu) | 0x33700 | DAC_VOLUME;
+ 
+-    /* FIFO fed by DMA from now on (vendor 0x195c) */
++    /* FIFO fed by 16-bit DMA from now on (vendor 0x312c with sl=1):
++     * bit 7 (0x80) selects 16-bit FIFO input matching DMA_MODE bit 20 */
+     DAC(4) &= ~0x11u;
+     DAC(4) |= 1;
+-    DAC(4) |= 0x12;
++    DAC(0) |= 0x10;
++    DAC(0x0c) = 0;
++    DAC(4) |= 0x12 | 0x80;
+ }
+ 
+ /* --- PCM sink ------------------------------------------------------------ */
+-- 
+2.53.0
+
