@@ -1,0 +1,112 @@
+From 45f44344e41a13feeb3ea5dc56c47c934e73f1af Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 13:06:47 -0500
+Subject: [PATCH] yotonym03: eliminate track-transition stutter (watermark, ID3
+ defer, SD yield)
+
+- Raise MEMORYSIZE < 2 file buffer watermark cap from filebuflen/4 (~12 KiB)
+  to filebuflen/2 (~24 KiB, well below buffering.c's 3/4 top-up threshold) so
+  the next track gets ~600 ms preload runway on 320 kbps MP3 and finished
+  handles are reclaimed immediately on track change.
+- Skip synchronous UNBUFFERED_ID3 get_metadata() on MEMORYSIZE < 2 when the
+  buffer is full, avoiding an extra SD ID3v2/cover-art scan under id3_mutex
+  during track boundaries.
+- Add tick-gated yield() to sd_wait_ctl() and the SD DMA wait loop in
+  sdmmc-yotonym03.c so slow SD reads/writes (.resume.cfg, ID3 parsing) cannot
+  starve the 90 ms PCM buffer.
+---
+ apps/playback.c                                | 15 ++++++++-------
+ .../arm/atj2157/yotonym03/sdmmc-yotonym03.c    | 18 ++++++++++++++++--
+ 2 files changed, 24 insertions(+), 9 deletions(-)
+
+diff --git a/apps/playback.c b/apps/playback.c
+index 17eab0fb..4146baa3 100644
+--- a/apps/playback.c
++++ b/apps/playback.c
+@@ -1190,10 +1190,11 @@ static void audio_update_filebuf_watermark(int seconds)
+     /* A second of high-bitrate audio can be more than the whole file
+        buffer: the buffer would then always read as low, and every
+        low-buffer event throws away and reloads the queued tracks.
+-       Also enforce a floor above GUARD_BUFSIZE / codec read requests
+-       so zero- or very-low-bitrate metadata cannot leave the watermark
+-       below a codec's blocking read size. */
+-    bytes = MIN(bytes, filebuflen / 4);
++       Cap at half the file buffer (well below buffering.c's 3/4 top-up
++       level) to give the next track plenty of preload runway, and
++       enforce a floor above GUARD_BUFSIZE / codec read requests so
++       zero- or very-low-bitrate metadata cannot stall below a read. */
++    bytes = MIN(bytes, filebuflen / 2);
+     if (!id3 || !rbcodec_format_is_atomic(id3->codectype) ||
+         track_list_count() > 1)
+         bytes = MAX(bytes, MIN(4096, filebuflen / 8));
+@@ -2242,12 +2243,11 @@ static int audio_load_track(void)
+         (info.id3_hid = bufopen(path, 0, TYPE_ID3, NULL)) < 0)
+     {
+         /* Buffer or track list is full */
+-        struct mp3entry *ub_id3;
+-
+         playlist_peek_offset--;
+ 
++#if MEMORYSIZE >= 2
+         /* Load the metadata for the first unbuffered track */
+-        ub_id3 = id3_get(UNBUFFERED_ID3);
++        struct mp3entry *ub_id3 = id3_get(UNBUFFERED_ID3);
+ 
+         /* Buffer-low events can bring us back here many times a second
+            while the buffer stays full: parse each file only once */
+@@ -2257,6 +2257,7 @@ static int audio_load_track(void)
+             get_metadata(ub_id3, fd, path);
+             id3_mutex_unlock();
+         }
++#endif
+ 
+         if (filling != STATE_FULL)
+         {
+diff --git a/firmware/target/arm/atj2157/yotonym03/sdmmc-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/sdmmc-yotonym03.c
+index eaa452d8..5933fd2b 100644
+--- a/firmware/target/arm/atj2157/yotonym03/sdmmc-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/sdmmc-yotonym03.c
+@@ -58,10 +58,17 @@ static void sd_pins_init(void)
+ static int sd_wait_ctl(void)
+ {
+     long end = current_tick + SD_TIMEOUT;
++    long prev = current_tick;
+     while (SD_CTL & SD_CTL_START)
+     {
+-        if (TIME_AFTER(current_tick, end))
++        long now = current_tick;
++        if (TIME_AFTER(now, end))
+             return -1;
++        if (now != prev)
++        {
++            prev = now;
++            yield();
++        }
+     }
+     return 0;
+ }
+@@ -162,13 +169,20 @@ static int sd_submit_command_raw(void *controller,
+     if (data)
+     {
+         long end = current_tick + SD_TIMEOUT;
++        long prev = current_tick;
+         while (DMA_CTL(SD_DMA_CH) & 1)
+         {
+-            if (TIME_AFTER(current_tick, end))
++            long now = current_tick;
++            if (TIME_AFTER(now, end))
+             {
+                 DMA_CTL(SD_DMA_CH) = 0;
+                 return SDMMC_STATUS_TIMEOUT;
+             }
++            if (now != prev)
++            {
++                prev = now;
++                yield();
++            }
+         }
+     }
+ 
+-- 
+2.53.0
+

@@ -337,7 +337,7 @@ out briefly while browsing (176 KB/s vs a ~7 KB file ring).
 
 ## 14. Daily-driver optimization & bug fixes (2026-12-23)
 
-Patches `0005`–`0013` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
+Patches `0005`–`0014` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
 while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
 
 **Audio hardware & volume (`0007`, `0008`).** Matched the stock `AUD_DEV.DRV` DAC/PA setup (`DAC(4) |= 0x80` 16-bit
@@ -347,12 +347,15 @@ driver (`firmware/export/atj2157-codec.h`, `-72..0 dB` mapped to `DAC(0x14)`/`DA
 with hardware soft-ramp `0x33700`, mute-on-stop, and unused ADC clock bit 0 dropped). Eliminates constant DAC buzz,
 raises usable volume range, and removes per-sample software scaling from the PCM DMA path.
 
-**Multi-track transition fix (`0013`).** On `MEMORYSIZE < 2`, `audio_on_buffering(BUFFER_EVENT_BUFFER_LOW)` returned
-early whenever `buf_handle_remaining(last.audio_hid) > 0`, leaving finished Track 1 handles wedged ahead of Track 2's
-ring-buffer write pointer (~1 s stall on every track change) and losing the one-shot `BUFFER_EVENT_BUFFER_LOW`
-listener. Reclaiming finished tracks (`track_list_clear(TRACK_LIST_KEEP_NEW)` when `first_hid != current_hid`),
-clearing the watermark to re-arm the one-shot event, and enforcing a 4 KiB watermark floor fixes gapless consecutive
-playback (`ym03_pcm_starts = 1` across transitions).
+**Multi-track transition & gapless polish (`0013`, `0014`).** On `MEMORYSIZE < 2`,
+`audio_on_buffering(BUFFER_EVENT_BUFFER_LOW)` returned early whenever `buf_handle_remaining(last.audio_hid) > 0`,
+leaving finished Track 1 handles wedged ahead of Track 2's ring-buffer write pointer (~1 s stall on every track
+change) and losing the one-shot `BUFFER_EVENT_BUFFER_LOW` listener. Reclaiming finished tracks
+(`track_list_clear(TRACK_LIST_KEEP_NEW)` when `first_hid != current_hid`), clearing the watermark to re-arm the
+one-shot event, raising the watermark cap to `filebuflen / 2` (~24 KiB ≈ 600 ms preload runway at 320 kbps),
+skipping synchronous `UNBUFFERED_ID3` `get_metadata()` during track transitions, and adding tick-gated `yield()` in
+`sdmmc-yotonym03.c` `sd_wait_ctl()` / DMA waits deliver clean back-to-back gapless transitions (`ym03_pcm_starts = 1`,
+`codec_builtin_mp3_long_gaps = 0`, 50 ms max frame gap across 2 consecutive track changes).
 
 **RAM & page-store footprint (`0005`, `0006`, `0009`–`0012`, `ym03_pagelink.py`).** Fixed a `ym03_pagelink.py` rodata
 span continuation bug and pinned IRQ/DMA handlers; disabled the unused voice/talk subsystem (`DISABLE_VOICE`) and voice
@@ -364,5 +367,5 @@ and ReplayGain); right-sized small-RAM BSS tables (`MAX_PLAYLIST_ENTRIES = 32`, 
 `MAX_FILETYPES = 112`, `MAX_VIEWERS = 24`, `usb_stack = 2048 B`); trimmed `.stack` from 6 KiB to 4.5 KiB (2.5 KiB
 measured live stress peak); and added dual-ADC button chords plus Blackjack keymap.
 
-**Measured release result:** resident image `63,964 B` (down from `75,972 B`), NOR page store `368 KiB` (46/53 pages,
-7 pages free), `audiobuffer = 61.75 KiB` (63,232 B — 2.78× the original `22.19 KiB`, giving a ~45 KiB file ring).
+**Measured release result:** resident image `63,816 B` (down from `75,972 B`), NOR page store `368 KiB` (46/53 pages,
+7 pages free), `audiobuffer = 61.91 KiB` (63,392 B — 2.79× the original `22.19 KiB`, giving a ~45 KiB file ring).

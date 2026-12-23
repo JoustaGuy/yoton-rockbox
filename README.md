@@ -10,7 +10,7 @@ cover the current state of the port and daily-driver optimizations).
 ## Layout
 
 * `patches/` – the Rockbox port as numbered patches against upstream Rockbox
-  (`0001`–`0013`, branched from Rockbox commit `da70363db3`).
+  (`0001`–`0014`, branched from Rockbox commit `da70363db3`).
 * `yoton.py` – USB access to the player: boot-ROM recovery mode (ADFU), a small
   RAM monitor (`ymon`), NOR read/write, payload execution.
 * `payloads/` – bare-metal code run from RAM or installed to NOR: the two-stage
