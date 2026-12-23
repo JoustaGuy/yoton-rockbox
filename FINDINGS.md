@@ -337,7 +337,7 @@ out briefly while browsing (176 KB/s vs a ~7 KB file ring).
 
 ## 14. Daily-driver optimization & bug fixes (2026-12-23)
 
-Patches `0005`–`0016` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
+Patches `0005`–`0017` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
 while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
 
 **Audio hardware & volume (`0007`, `0008`).** Matched the stock `AUD_DEV.DRV` DAC/PA setup (`DAC(4) |= 0x80` 16-bit
@@ -363,10 +363,12 @@ active WPS viewport (causing duplicate/shifted seek bars on the Now Playing scre
 inside `lcd_scroll_now()` / `lcd_scroll_worker()` (yielding only after `oldvp` is restored) and moving `skin_render`'s
 yield point before `set_viewport_ex()` eliminates viewport clobbering.
 
-**Main-menu Shuffle All (`0016`).** Added a one-click `Shuffle All` entry (`GO_TO_SHUFFLE_ALL`, `shuffle_all`) to
-`apps/root_menu.c` (reorderable via `main_menu_config.rock`, zero plugin ABI change) that recursively scans `/Music`
+**Main-menu Shuffle All (`0016`, `0017`).** Added a one-click `Shuffle All` entry (`GO_TO_SHUFFLE_ALL`, `shuffle_all`)
+to `apps/root_menu.c` (reorderable via `main_menu_config.rock`, zero plugin ABI change) that recursively scans `/Music`
 (or `/` fallback) with a single shared path buffer (skipping dotfiles, FAT-hidden dirs, and filetree's 50-entry
-window limit), shuffles with `current_tick`, and launches straight into Now Playing. Raised default
+window limit), buffers track paths in an 8 KiB pinned `buflib` block for sequential multi-block `CMD25` writes to
+`/.rockbox/shuffle_all.m3u8` (avoiding per-track `.playlist_control` single-sector SD writes), loads via
+`playlist_create()`, shuffles with `current_tick`, and launches straight into Now Playing. Raised default
 `max_files_in_playlist` on YM03 from `500` to `2000` (8 KiB in `buflib`).
 
 **RAM & page-store footprint (`0005`, `0006`, `0009`–`0012`, `ym03_pagelink.py`).** Fixed a `ym03_pagelink.py` rodata

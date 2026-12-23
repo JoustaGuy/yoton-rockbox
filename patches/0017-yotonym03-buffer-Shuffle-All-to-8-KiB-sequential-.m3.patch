@@ -1,0 +1,212 @@
+From 871ed6320c09180cc03994a88412e7de50c83a91 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 18:38:54 -0500
+Subject: [PATCH] yotonym03: buffer Shuffle All to 8 KiB sequential .m3u8 for
+ fast scanning
+
+Replace per-track playlist_insert_context_add() writes to .playlist_control
+with an 8 KiB sector-aligned pinned buflib write buffer streaming directly to
+/.rockbox/shuffle_all.m3u8 in sequential 16-sector CMD25 bursts (matching
+sdmmc-yotonym03 max_nr_blocks_write = 16). Then load via playlist_create(),
+shuffle with current_tick, and start playback. Eliminates hundreds of
+interleaved single-sector CMD24 writes and read-modify-write stalls while
+preserving resume support, user cancel handling, and 0 B resident RAM cost.
+---
+ apps/root_menu.c | 135 +++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 118 insertions(+), 17 deletions(-)
+
+diff --git a/apps/root_menu.c b/apps/root_menu.c
+index 940d9518..1b6ddfda 100644
+--- a/apps/root_menu.c
++++ b/apps/root_menu.c
+@@ -39,7 +39,9 @@
+ #include "audio.h"
+ #include "shortcuts.h"
+ #ifdef YOTON_YM03
++#include "core_alloc.h"
+ #include "dir.h"
++#include "file.h"
+ #include "filetypes.h"
+ #endif
+ 
+@@ -468,13 +470,75 @@ static int load_bmarks(void* param)
+ }
+ 
+ #ifdef YOTON_YM03
+-/* Recursively collect audio tracks into a playlist insert context using a
+- * single shared path buffer (safe on small stacks) and bypassing filetree's
++#define SHUFFLE_M3U_DIR   ROCKBOX_DIR
++#define SHUFFLE_M3U_NAME  "shuffle_all.m3u8"
++#define SHUFFLE_M3U_PATH  SHUFFLE_M3U_DIR "/" SHUFFLE_M3U_NAME
++#define SHUFFLE_WBUF_SIZE 8192
++
++struct shuffle_scan_ctx {
++    int fd;
++    char *wbuf;
++    size_t wbuf_cap;
++    size_t wbuf_used;
++    int count;
++    int max_tracks;
++};
++
++static int shuffle_flush_buf(struct shuffle_scan_ctx *ctx)
++{
++    if (ctx->wbuf_used == 0)
++        return 0;
++    ssize_t n = write(ctx->fd, ctx->wbuf, ctx->wbuf_used);
++    if (n != (ssize_t)ctx->wbuf_used)
++        return -1;
++    ctx->wbuf_used = 0;
++    return 0;
++}
++
++static int shuffle_write_bytes(struct shuffle_scan_ctx *ctx,
++                               const char *src, size_t len)
++{
++    if (ctx->wbuf_cap == 0)
++        return (write(ctx->fd, src, len) == (ssize_t)len) ? 0 : -1;
++
++    while (len > 0)
++    {
++        size_t space = ctx->wbuf_cap - ctx->wbuf_used;
++        size_t chunk = (len < space) ? len : space;
++        memcpy(ctx->wbuf + ctx->wbuf_used, src, chunk);
++        ctx->wbuf_used += chunk;
++        src += chunk;
++        len -= chunk;
++        if (ctx->wbuf_used == ctx->wbuf_cap)
++        {
++            if (shuffle_flush_buf(ctx) < 0)
++                return -1;
++        }
++    }
++    return 0;
++}
++
++static int shuffle_emit_track(struct shuffle_scan_ctx *ctx,
++                              const char *path, size_t len)
++{
++    if (ctx->count >= ctx->max_tracks)
++        return -1;
++
++    if (shuffle_write_bytes(ctx, path, len) < 0 ||
++        shuffle_write_bytes(ctx, "\n", 1) < 0)
++        return -1;
++
++    ctx->count++;
++    return 0;
++}
++
++/* Recursively collect audio tracks into a sequential buffered .m3u8 file using
++ * a single shared path buffer (safe on small stacks) and bypassing filetree's
+  * windowed listing limit while skipping dotfiles and FAT-hidden directories. */
+ static int shuffle_scan_dir(char *path, size_t len,
+-                            struct playlist_insert_context *ctx, int depth)
++                            struct shuffle_scan_ctx *ctx, int depth)
+ {
+-    if (depth >= 5)
++    if (depth >= 5 || ctx->count >= ctx->max_tracks)
+         return 0;
+ 
+     DIR *dir = opendir(path);
+@@ -518,15 +582,15 @@ static int shuffle_scan_dir(char *path, size_t len,
+         }
+         else if ((filetype_get_attr(name) & FILE_ATTR_MASK) == FILE_ATTR_AUDIO)
+         {
+-            ret = playlist_insert_context_add(ctx, path);
++            ret = shuffle_emit_track(ctx, path, child_len);
+             if (ret < 0)
+                 break;
+-            yield();
+         }
+     }
+ 
+     closedir(dir);
+     path[len] = '\0';
++    yield();
+     return ret;
+ }
+ 
+@@ -534,7 +598,7 @@ static int shuffle_all_tracks(void *param)
+ {
+     (void)param;
+     char path[MAX_PATH + 1];
+-    struct playlist_insert_context ctx;
++    struct shuffle_scan_ctx ctx;
+ 
+     DIR *d = opendir("/Music");
+     if (d)
+@@ -548,23 +612,60 @@ static int shuffle_all_tracks(void *param)
+     }
+ 
+     splash(0, ID2P(LANG_WAIT));
+-    audio_stop();
+-    playlist_create(NULL, NULL);
++    audio_hard_stop();
+ 
+-    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST,
+-                                       false, true) >= 0)
++    int fd = open(SHUFFLE_M3U_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    if (fd < 0)
+     {
+-        cpu_boost(true);
+-        shuffle_scan_dir(path, strlen(path), &ctx, 0);
+-        cpu_boost(false);
+-        playlist_insert_context_release(&ctx);
++        splash(HZ, "Shuffle write error");
++        return GO_TO_ROOT;
+     }
+ 
+-    if (playlist_amount() > 0)
++    size_t wbuf_cap = SHUFFLE_WBUF_SIZE;
++    int buf_h = core_alloc(wbuf_cap);
++    if (buf_h <= 0)
++    {
++        wbuf_cap = 2048;
++        buf_h = core_alloc(wbuf_cap);
++    }
++
++    ctx.fd = fd;
++    if (buf_h > 0)
++    {
++        ctx.wbuf = core_get_data_pinned(buf_h);
++        ctx.wbuf_cap = wbuf_cap;
++    }
++    else
++    {
++        ctx.wbuf = NULL;
++        ctx.wbuf_cap = 0;
++    }
++    ctx.wbuf_used = 0;
++    ctx.count = 0;
++    ctx.max_tracks = global_settings.max_files_in_playlist;
++
++    cpu_boost(true);
++    int scan_ret = shuffle_scan_dir(path, strlen(path), &ctx, 0);
++    if (scan_ret != -2)
++        shuffle_flush_buf(&ctx);
++    cpu_boost(false);
++
++    close(fd);
++    if (buf_h > 0)
++    {
++        core_put_data_pinned(ctx.wbuf);
++        core_free(buf_h);
++    }
++
++    if (scan_ret == -2)
++        return GO_TO_ROOT;
++
++    if (ctx.count > 0 &&
++        playlist_create(SHUFFLE_M3U_DIR, SHUFFLE_M3U_NAME) >= 0 &&
++        playlist_amount() > 0)
+     {
+         global_settings.playlist_shuffle = true;
+         playlist_shuffle(current_tick, -1);
+-        playlist_set_modified(NULL, true);
+         playlist_start(0, 0, 0);
+         return GO_TO_WPS;
+     }
+-- 
+2.53.0
+
