@@ -334,3 +334,35 @@ out briefly while browsing (176 KB/s vs a ~7 KB file ring).
 **Testing.** `tools/ym03_maintest.py` boots a build from RAM in test mode and reads results after the self-reboot:
 `--wps`, `--ui` (injected keys), `--browse[-play]`, `--plugin N`, `--keys`, `--pcm`, `--faults`/`--rofaults`
 (fault logs), `--dirtime`. Patches against upstream Rockbox: `patches/`.
+
+## 14. Daily-driver optimization & bug fixes (2026-12-23)
+
+Patches `0005`–`0013` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
+while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
+
+**Audio hardware & volume (`0007`, `0008`).** Matched the stock `AUD_DEV.DRV` DAC/PA setup (`DAC(4) |= 0x80` 16-bit
+FIFO mode, `DAC(0x28)` PA gain 7 + bit 27, `DAC(0x30)` PA bias, `DAC(0)` OSR=2, `0xbf` gain ceiling) and replaced
+software volume scaling (`HAVE_DUMMY_CODEC` / `HAVE_SW_VOLUME_CONTROL`) with a native ATJ2157 hardware DAC volume
+driver (`firmware/export/atj2157-codec.h`, `-72..0 dB` mapped to `DAC(0x14)`/`DAC(0x18)` `0x00..0xbf` at 0.375 dB/step
+with hardware soft-ramp `0x33700`, mute-on-stop, and unused ADC clock bit 0 dropped). Eliminates constant DAC buzz,
+raises usable volume range, and removes per-sample software scaling from the PCM DMA path.
+
+**Multi-track transition fix (`0013`).** On `MEMORYSIZE < 2`, `audio_on_buffering(BUFFER_EVENT_BUFFER_LOW)` returned
+early whenever `buf_handle_remaining(last.audio_hid) > 0`, leaving finished Track 1 handles wedged ahead of Track 2's
+ring-buffer write pointer (~1 s stall on every track change) and losing the one-shot `BUFFER_EVENT_BUFFER_LOW`
+listener. Reclaiming finished tracks (`track_list_clear(TRACK_LIST_KEEP_NEW)` when `first_hid != current_hid`),
+clearing the watermark to re-arm the one-shot event, and enforcing a 4 KiB watermark floor fixes gapless consecutive
+playback (`ym03_pcm_starts = 1` across transitions).
+
+**RAM & page-store footprint (`0005`, `0006`, `0009`–`0012`, `ym03_pagelink.py`).** Fixed a `ym03_pagelink.py` rodata
+span continuation bug and pinned IRQ/DMA handlers; disabled the unused voice/talk subsystem (`DISABLE_VOICE`) and voice
+DSP slots; moved scroll/backlight thread stacks into unused SRAM3 space; moved `settings_list.c` descriptors (~3.6 KiB
+`.data`) and `language_strings` (`TARGET_CONST_LANGUAGE`, 3,016 B `.bss`) into paged `.rodata`; gated bring-up test
+hooks behind `-DYM03_TESTMODE` and `ATJ_TRACE` behind `-DYM03_DEBUG_TRACE`; added `DISABLE_BIDI` and `DISABLE_RESAMPLE`
+(retaining native 8–48 kHz DAC rates and `HAVE_PITCHCONTROL` ABI slots); dropped `HAVE_SW_TONE_CONTROLS` (keeping EQ
+and ReplayGain); right-sized small-RAM BSS tables (`MAX_PLAYLIST_ENTRIES = 32`, `MAX_OPEN_DIRS = 6`,
+`MAX_FILETYPES = 112`, `MAX_VIEWERS = 24`, `usb_stack = 2048 B`); trimmed `.stack` from 6 KiB to 4.5 KiB (2.5 KiB
+measured live stress peak); and added dual-ADC button chords plus Blackjack keymap.
+
+**Measured release result:** resident image `63,964 B` (down from `75,972 B`), NOR page store `368 KiB` (46/53 pages,
+7 pages free), `audiobuffer = 61.75 KiB` (63,232 B — 2.78× the original `22.19 KiB`, giving a ~45 KiB file ring).

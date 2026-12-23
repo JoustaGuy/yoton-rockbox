@@ -4,8 +4,8 @@ A port of [Rockbox](https://www.rockbox.org) to the Yoton YM03 MP3 player
 (Actions ATJ2157: Cortex-M4 at 48 MHz, 320 KiB SRAM, 8 MiB SPI NOR, microSD,
 128×128 LCD), plus the tools used to bring it up over USB.
 
-Status, hardware notes and design: [FINDINGS.md](FINDINGS.md) (section 13 is the
-current state of the port).
+Status, hardware notes and design: [FINDINGS.md](FINDINGS.md) (sections 13–14
+cover the current state of the port and daily-driver optimizations).
 
 ## Layout
 
@@ -34,6 +34,9 @@ Toolchain: `arm-none-eabi-gcc` (the `tools/xbin` links provide the
     ../../ext/rockbox/tools/configure --target=yotonym03 --type=N
     cd ../.. && python3 tools/ym03_pagelink.py build/ym03-main link
     make -C payloads stub        # NOR boot stub, stages 1 and 2
+
+Pass `EXTRA_DEFINES=-DYM03_TESTMODE` when building for `tools/ym03_maintest.py`
+profiling/key-injection harnesses (compiled out of normal release builds).
 
 ## Installing
 
