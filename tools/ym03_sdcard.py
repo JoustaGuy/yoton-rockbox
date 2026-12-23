@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Build fitting codecs/plugins and assemble a .rockbox/ directory for the SD card.
+
+  python3 tools/ym03_sdcard.py BUILDDIR OUTDIR
+
+Compiles all loadable codecs and plugins that fit in the YM03's memory limits
+(ignoring oversized targets that fail to link), runs Rockbox's buildzip.pl to
+populate OUTDIR/.rockbox/ (codecs, plugins, themes, fonts, icons, codepages,
+viewers.config), and prunes overlay-only plugin stubs that cannot run on YM03.
+
+OUTDIR can be a local staging folder (e.g. sd-card) or the mount point of a
+FAT32-formatted microSD card.
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+ROCKBOX_DIR = os.path.join(ROOT, "ext", "rockbox")
+
+# Overlay stubs that compile as tiny loaders but require a large audio buffer
+# at fixed RAM addresses (see FINDINGS.md section 13).
+OVERLAY_STUBS = {
+    "chessbox.rock",
+    "chessbox.ovl",
+    "goban.rock",
+    "goban.ovl",
+    "pictureflow.rock",
+    "pictureflow.ovl",
+    "rockboy.rock",
+    "rockboy.ovl",
+    "zxbox.rock",
+    "zxbox.ovl",
+}
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--verbose"]
+    verbose = "--verbose" in sys.argv[1:]
+    if len(args) != 2:
+        sys.exit(__doc__)
+
+    build = os.path.abspath(args[0])
+    outdir = os.path.abspath(args[1])
+
+    if not os.path.isfile(os.path.join(build, "rockbox.ym03")):
+        sys.exit(
+            f"missing {os.path.join(build, 'rockbox.ym03')} — run "
+            f"tools/ym03_pagelink.py {sys.argv[1]} link first"
+        )
+
+    env = os.environ.copy()
+    env["PATH"] = os.path.join(HERE, "xbin") + ":" + env.get("PATH", "")
+    jobs = str(os.cpu_count() or 4)
+
+    out = None if verbose else subprocess.DEVNULL
+
+    print("Building loadable codecs (skipping codecs too large for YM03)...")
+    subprocess.run(
+        ["make", "-k", f"-j{jobs}", "codecs"],
+        cwd=build,
+        env=env,
+        stdout=out,
+        stderr=out,
+    )
+
+    # configure sets plugins="" for yotonym03; regenerate make.dep with
+    # ENABLEDPLUGINS=yes so plugin targets are included.
+    dep = os.path.join(build, "make.dep")
+    if os.path.exists(dep):
+        os.remove(dep)
+
+    print("Building plugins (skipping plugins too large for YM03)...")
+    subprocess.run(
+        ["make", "-k", f"-j{jobs}", "ENABLEDPLUGINS=yes", "rocks"],
+        cwd=build,
+        env=env,
+        stdout=out,
+        stderr=out,
+    )
+
+    os.makedirs(outdir, exist_ok=True)
+    buildzip = os.path.join(ROCKBOX_DIR, "tools", "buildzip.pl")
+    subprocess.run(
+        [
+            buildzip,
+            f"--install={outdir}",
+            "-m", "yotonym03",
+            "-i", "134",
+            "-r", ROCKBOX_DIR,
+            "--rbdir=/.rockbox",
+            "-f", "0",
+            "-DYOTON_YM03",
+            "rockbox.ym03",
+        ],
+        cwd=build,
+        env=env,
+        check=True,
+    )
+
+    rb = os.path.join(outdir, ".rockbox")
+
+    # Firmware lives in NOR, not on the SD card.
+    ym03_copy = os.path.join(rb, "rockbox.ym03")
+    if os.path.exists(ym03_copy):
+        os.remove(ym03_copy)
+
+    # Prune unusable overlay plugin stubs.
+    removed = []
+    rocks_dir = os.path.join(rb, "rocks")
+    for dirpath, _, filenames in os.walk(rocks_dir):
+        for fn in filenames:
+            if fn in OVERLAY_STUBS:
+                os.remove(os.path.join(dirpath, fn))
+                removed.append(fn)
+
+    codecs_dir = os.path.join(rb, "codecs")
+    n_codecs = (
+        len([f for f in os.listdir(codecs_dir) if f.endswith(".codec")])
+        if os.path.isdir(codecs_dir)
+        else 0
+    )
+    n_rocks = sum(
+        1
+        for _, _, fns in os.walk(rocks_dir)
+        for f in fns
+        if f.endswith(".rock")
+    )
+    print(
+        f"Assembled {rb}: {n_codecs} codecs, {n_rocks} plugins "
+        f"(excluded {len(removed)} overlay stubs: {', '.join(sorted(removed)) or 'none'})"
+    )
+
+
+if __name__ == "__main__":
+    main()

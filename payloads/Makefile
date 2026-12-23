@@ -2,6 +2,14 @@ CC=arm-none-eabi-gcc
 OBJCOPY=arm-none-eabi-objcopy
 CFLAGS=-Os -Wall -ffreestanding -fno-builtin -march=armv7-m -mthumb -nostdlib -fno-pic
 START?=0x11e000
+
+BINS=ymon.bin nordump.bin nordump_rom.bin norprog.bin norprog0.bin \
+     stubjump.bin spiid.bin bkflag.bin wdreset.bin
+
+.PHONY: all stub clean
+
+all: $(BINS) stub
+
 %.bin: %.c fault.S rom.h
 	$(CC) $(CFLAGS) -Wl,--defsym,IMAGE_START=$(START) -T link.ld fault.S $< -o $*.elf -lgcc
 	$(OBJCOPY) -O binary $*.elf $@
