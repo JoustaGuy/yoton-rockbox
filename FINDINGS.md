@@ -337,7 +337,7 @@ out briefly while browsing (176 KB/s vs a ~7 KB file ring).
 
 ## 14. Daily-driver optimization & bug fixes (2026-12-23)
 
-Patches `0005`–`0014` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
+Patches `0005`–`0015` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
 while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
 
 **Audio hardware & volume (`0007`, `0008`).** Matched the stock `AUD_DEV.DRV` DAC/PA setup (`DAC(4) |= 0x80` 16-bit
@@ -356,6 +356,12 @@ one-shot event, raising the watermark cap to `filebuflen / 2` (~24 KiB ≈ 600 m
 skipping synchronous `UNBUFFERED_ID3` `get_metadata()` during track transitions, and adding tick-gated `yield()` in
 `sdmmc-yotonym03.c` `sd_wait_ctl()` / DMA waits deliver clean back-to-back gapless transitions (`ym03_pcm_starts = 1`,
 `codec_builtin_mp3_long_gaps = 0`, 50 ms max frame gap across 2 consecutive track changes).
+
+**UI viewport race fix (`0015`).** `lcd_update_rect()` called `atj_yield_point()` even from inside `lcd_scroll_worker()`
+and `lcd_scroll_now()`, allowing `scroll_thread` to yield before restoring `oldvp` and later overwrite the UI thread's
+active WPS viewport (causing duplicate/shifted seek bars on the Now Playing screen). Inhibiting `atj_yield_point()`
+inside `lcd_scroll_now()` / `lcd_scroll_worker()` (yielding only after `oldvp` is restored) and moving `skin_render`'s
+yield point before `set_viewport_ex()` eliminates viewport clobbering.
 
 **RAM & page-store footprint (`0005`, `0006`, `0009`–`0012`, `ym03_pagelink.py`).** Fixed a `ym03_pagelink.py` rodata
 span continuation bug and pinned IRQ/DMA handlers; disabled the unused voice/talk subsystem (`DISABLE_VOICE`) and voice

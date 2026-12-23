@@ -1,0 +1,144 @@
+From 769b273614b77af3a0e576e08baa6200eee25f8b Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 13:10:46 -0500
+Subject: [PATCH] yotonym03: inhibit UI yield during scroll viewport swap to
+ prevent duplicate WPS seek bars
+
+lcd_update_rect() called atj_yield_point() even when invoked from
+lcd_scroll_worker() / lcd_scroll_now(). Yielding before lcd_scroll_worker()
+restored oldvp let scroll_thread later overwrite the main UI thread's active
+WPS viewport with a stale y=0 statusbar/default viewport, drawing duplicate
+offset progress bars (%pb) on non-static Now Playing refreshes.
+
+Add atj_yield_inhibit (UI_YIELD_INHIBIT / UI_YIELD_ALLOW) around
+lcd_scroll_now() and lcd_scroll_worker()'s viewport swap (yielding cleanly
+after oldvp is restored), and move skin_render()'s UI_YIELD_POINT() before
+set_viewport_ex().
+---
+ apps/gui/skin_engine/skin_render.c           |  9 ++++-----
+ firmware/drivers/lcd-scroll.c                | 15 +++++++++++++++
+ firmware/export/config/yotonym03.h           |  2 ++
+ firmware/target/arm/atj2157/system-atj2157.c |  4 +++-
+ firmware/target/arm/atj2157/system-target.h  |  1 +
+ 5 files changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/apps/gui/skin_engine/skin_render.c b/apps/gui/skin_engine/skin_render.c
+index 9810625d..a8e880ca 100644
+--- a/apps/gui/skin_engine/skin_render.c
++++ b/apps/gui/skin_engine/skin_render.c
+@@ -745,11 +745,6 @@ bool skin_render_alternator(struct skin_element* element, struct skin_draw_info
+ void skin_render_viewport(struct skin_element* viewport, struct gui_wps *gwps,
+                         struct skin_viewport* skin_viewport, unsigned long refresh_type)
+ {
+-#ifdef UI_YIELD_POINT
+-    /* a full skin render can outlast the PCM buffer; the skin data is not
+-     * in movable memory */
+-    UI_YIELD_POINT();
+-#endif
+     struct screen *display = gwps->display;
+     char linebuf[MAX_LINE];
+     skin_render_func func = skin_render_line;
+@@ -920,6 +915,10 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
+             skin_viewport->hidden_flags = VP_DRAW_HIDEABLE;
+         }
+ 
++#ifdef UI_YIELD_POINT
++        /* yield before swapping the active LCD viewport */
++        UI_YIELD_POINT();
++#endif
+         display->set_viewport_ex(&skin_viewport->vp, VP_FLAG_VP_SET_CLEAN);
+ 
+         if ((vp_refresh_mode&SKIN_REFRESH_ALL) == SKIN_REFRESH_ALL)
+diff --git a/firmware/drivers/lcd-scroll.c b/firmware/drivers/lcd-scroll.c
+index ca225ac3..640eff58 100644
+--- a/firmware/drivers/lcd-scroll.c
++++ b/firmware/drivers/lcd-scroll.c
+@@ -161,6 +161,9 @@ bool LCDFN(scroll_now)(struct scrollinfo *s)
+ 
+     /* Stash and restore these four, so that the scroll_func
+      * can do whatever it likes without destroying the state */
++#ifdef UI_YIELD_INHIBIT
++    UI_YIELD_INHIBIT();
++#endif
+     struct frame_buffer_t *framebuf = s->vp->buffer;
+     unsigned drawmode;
+ #if LCD_DEPTH > 1
+@@ -179,6 +182,9 @@ bool LCDFN(scroll_now)(struct scrollinfo *s)
+ #endif
+     s->vp->drawmode = drawmode;
+     s->vp->buffer = framebuf;
++#ifdef UI_YIELD_ALLOW
++    UI_YIELD_ALLOW();
++#endif
+ 
+     return ended;
+ }
+@@ -215,6 +221,9 @@ static void LCDFN(scroll_worker)(void)
+         /* this runs out of the ui thread, thus we need to
+          * save and restore the current viewport since the
+          * ui thread is unaware of the swapped viewports. */
++#ifdef UI_YIELD_INHIBIT
++        UI_YIELD_INHIBIT();
++#endif
+         oldvp = LCDFN(set_viewport_ex)(s->vp, 0); /* don't mark the last vp as dirty */
+ 
+         /* put the line onto the display now */
+@@ -232,6 +241,12 @@ static void LCDFN(scroll_worker)(void)
+         LCDFN(set_viewport)(oldvp);
+ #else
+         LCDFN(set_viewport_ex)(oldvp, 0); /* don't mark the last vp as dirty */
++#endif
++#ifdef UI_YIELD_ALLOW
++        UI_YIELD_ALLOW();
++#endif
++#ifdef UI_YIELD_POINT
++        UI_YIELD_POINT();
+ #endif
+     }
+ }
+diff --git a/firmware/export/config/yotonym03.h b/firmware/export/config/yotonym03.h
+index 28d71330..b73424bb 100644
+--- a/firmware/export/config/yotonym03.h
++++ b/firmware/export/config/yotonym03.h
+@@ -41,6 +41,8 @@
+  * Only where no pointer into movable (buflib) memory is held. */
+ #ifndef BOOTLOADER
+ #define UI_YIELD_POINT()    atj_yield_point()   /* system-target.h */
++#define UI_YIELD_INHIBIT()  (atj_yield_inhibit++)
++#define UI_YIELD_ALLOW()    (atj_yield_inhibit--)
+ #endif
+ 
+ /* LCD defines */
+diff --git a/firmware/target/arm/atj2157/system-atj2157.c b/firmware/target/arm/atj2157/system-atj2157.c
+index bb16e388..95507b28 100644
+--- a/firmware/target/arm/atj2157/system-atj2157.c
++++ b/firmware/target/arm/atj2157/system-atj2157.c
+@@ -326,10 +326,12 @@ void udelay(uint32_t us)
+  * blocking, and threads are not preempted. At most once per tick, and only
+  * from thread context with interrupts enabled.
+  */
++volatile int atj_yield_inhibit;
++
+ void atj_yield_point(void)
+ {
+     static long last;
+-    if (current_tick == last)
++    if (atj_yield_inhibit || current_tick == last)
+         return;
+     uint32_t ipsr, basepri, primask;
+     asm volatile ("mrs %0, ipsr" : "=r" (ipsr));
+diff --git a/firmware/target/arm/atj2157/system-target.h b/firmware/target/arm/atj2157/system-target.h
+index 5580b90c..5e2ee5cf 100644
+--- a/firmware/target/arm/atj2157/system-target.h
++++ b/firmware/target/arm/atj2157/system-target.h
+@@ -25,6 +25,7 @@
+ 
+ /* DMA engines see SRAM2/SRAM3 at different addresses */
+ /* yield at most once per tick from long UI operations (UI_YIELD_POINT) */
++extern volatile int atj_yield_inhibit;
+ void atj_yield_point(void);
+ 
+ static inline uint32_t atj_dma_addr(const void *p)
+-- 
+2.53.0
+
