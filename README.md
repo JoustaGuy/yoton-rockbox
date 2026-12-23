@@ -10,7 +10,7 @@ cover the current state of the port and daily-driver optimizations).
 ## Layout
 
 * `patches/` – the Rockbox port as numbered patches against upstream Rockbox
-  (`0001`–`0015`, branched from Rockbox commit `da70363db3`).
+  (`0001`–`0016`, branched from Rockbox commit `da70363db3`).
 * `yoton.py` – USB access to the player: boot-ROM recovery mode (ADFU), a small
   RAM monitor (`ymon`), NOR read/write, payload execution.
 * `payloads/` – bare-metal code run from RAM or installed to NOR: the two-stage
@@ -131,11 +131,12 @@ Rockbox enumerates over USB as `10d6:1157` (`Rockbox media player`).
   first.
 * Copy the `sd-card/.rockbox` folder generated in step 4 above to the root of
   your FAT32 microSD card, along with your music, then safely unmount/eject.
-* **Theme / RAM note:** Avoid bitmap backdrops, custom `.fnt` fonts, or full
-  bitmap themes like `cabbiev2` (its RGB565 bitmaps alone require ~96 KiB vs.
-  the YM03's ~62 KiB `buflib` audio pool and will starve playback / blank WPS).
-  Solid/gradient UI colors, built-in `08-Rockfont`, and built-in monochrome
-  icons use zero extra RAM.
+* **Theme / RAM note:** Avoid bitmap backdrops or full bitmap themes like
+  `cabbiev2` (its RGB565 bitmaps alone require ~96 KiB vs. the YM03's ~62 KiB
+  `buflib` audio pool and will starve playback / blank WPS). Solid/gradient UI
+  colors, built-in `08-Rockfont`, and built-in monochrome icons use zero extra
+  RAM; `tools/ym03_sdcard.py` bundles 6 safe `.fnt` font options (~5–6 KiB each
+  when active).
 
 ## Boot Keys & Recovery
 

@@ -36,6 +36,31 @@ OVERLAY_STUBS = {
 }
 
 
+# Curated safe .fnt options compiled from Rockbox BDF sources (~5-6 KiB
+# buflib RAM each when active, leaving ~56 KiB for audio).
+SAFE_FONTS = [
+    "10-Nimbus",
+    "10-Adobe-Helvetica",
+    "12-Nimbus",
+    "12-Adobe-Helvetica",
+    "12-ProFont",
+    "14-Nimbus",
+]
+
+
+def ensure_convbdf(build):
+    for candidate in (
+        os.path.join(build, "tools", "convbdf"),
+        os.path.join(build, "convbdf"),
+    ):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    out = os.path.join(build, "ym03_convbdf")
+    src = os.path.join(ROCKBOX_DIR, "tools", "convbdf.c")
+    subprocess.run(["gcc", "-O2", "-o", out, src], check=True)
+    return out
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--verbose"]
     verbose = "--verbose" in sys.argv[1:]
@@ -118,6 +143,22 @@ def main():
             shutil.rmtree(d)
         os.makedirs(d, exist_ok=True)
 
+    # Install curated safe .fnt options so users can choose text sizes under
+    # Settings -> Theme Settings -> Font without bitmap theme overhead.
+    convbdf = ensure_convbdf(build)
+    fonts_dst = os.path.join(rb, "fonts")
+    n_fonts = 0
+    for font in SAFE_FONTS:
+        bdf = os.path.join(ROCKBOX_DIR, "fonts", f"{font}.bdf")
+        if os.path.isfile(bdf):
+            subprocess.run(
+                [convbdf, "-f", "-o", os.path.join(fonts_dst, f"{font}.fnt"), bdf],
+                check=True,
+                stdout=out,
+                stderr=out,
+            )
+            n_fonts += 1
+
     wps_dir = os.path.join(rb, "wps")
     if os.path.isdir(wps_dir):
         for entry in os.listdir(wps_dir):
@@ -150,7 +191,7 @@ def main():
         if f.endswith(".rock")
     )
     print(
-        f"Assembled {rb}: {n_codecs} codecs, {n_rocks} plugins "
+        f"Assembled {rb}: {n_codecs} codecs, {n_rocks} plugins, {n_fonts} fonts "
         f"(excluded {len(removed)} overlay stubs: {', '.join(sorted(removed)) or 'none'})"
     )
 

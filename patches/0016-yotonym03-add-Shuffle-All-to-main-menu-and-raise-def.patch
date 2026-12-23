@@ -1,0 +1,216 @@
+From 21b9ceef1d3d2b297615db873559a1cf948c7597 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 17:59:37 -0500
+Subject: [PATCH] yotonym03: add Shuffle All to main menu and raise default max
+ playlist size to 2000
+
+- Add GO_TO_SHUFFLE_ALL ('Shuffle All' / 'shuffle_all') to root_menu.h and
+  root_menu.c (reorderable via main_menu_config.rock, preserves rockbox_api
+  0x604 ABI and existing GO_TO_* enum values).
+- Recursively scan /Music (or / fallback) using a single shared path buffer
+  (max depth 5, skipping dotfiles and FAT-hidden dirs and bypassing
+  filetree's 50-entry window limit), shuffle with current_tick, and jump
+  straight into Now Playing.
+- Raise YM03 default max_files_in_playlist from 500 to 2000 (8 KiB in
+  buflib out of ~62 KiB audiobuffer).
+---
+ apps/root_menu.c     | 121 +++++++++++++++++++++++++++++++++++++++++++
+ apps/root_menu.h     |   5 +-
+ apps/settings_list.c |   4 ++
+ 3 files changed, 129 insertions(+), 1 deletion(-)
+
+diff --git a/apps/root_menu.c b/apps/root_menu.c
+index d4d8f2eb..940d9518 100644
+--- a/apps/root_menu.c
++++ b/apps/root_menu.c
+@@ -38,6 +38,10 @@
+ #include "talk.h"
+ #include "audio.h"
+ #include "shortcuts.h"
++#ifdef YOTON_YM03
++#include "dir.h"
++#include "filetypes.h"
++#endif
+ 
+ #ifdef HAVE_HOTSWAP
+ #include "storage.h"
+@@ -463,6 +467,113 @@ static int load_bmarks(void* param)
+     return GO_TO_PREVIOUS;
+ }
+ 
++#ifdef YOTON_YM03
++/* Recursively collect audio tracks into a playlist insert context using a
++ * single shared path buffer (safe on small stacks) and bypassing filetree's
++ * windowed listing limit while skipping dotfiles and FAT-hidden directories. */
++static int shuffle_scan_dir(char *path, size_t len,
++                            struct playlist_insert_context *ctx, int depth)
++{
++    if (depth >= 5)
++        return 0;
++
++    DIR *dir = opendir(path);
++    if (!dir)
++        return 0;
++
++    int ret = 0;
++    struct dirent *entry;
++    while ((entry = readdir(dir)) != NULL)
++    {
++        if (action_userabort(TIMEOUT_NOBLOCK))
++        {
++            ret = -2;
++            break;
++        }
++
++        const char *name = entry->d_name;
++        if (name[0] == '.')
++            continue;
++
++        struct dirinfo info = dir_get_info(dir, entry);
++        if (info.attribute & ATTR_HIDDEN)
++            continue;
++
++        size_t namelen = strlen(name);
++        bool is_root = (len == 1 && path[0] == '/');
++        size_t sep = is_root ? 0 : 1;
++        if (len + sep + namelen >= MAX_PATH)
++            continue;
++
++        if (!is_root)
++            path[len] = '/';
++        memcpy(path + len + sep, name, namelen + 1);
++        size_t child_len = len + sep + namelen;
++
++        if (info.attribute & ATTR_DIRECTORY)
++        {
++            ret = shuffle_scan_dir(path, child_len, ctx, depth + 1);
++            if (ret < 0)
++                break;
++        }
++        else if ((filetype_get_attr(name) & FILE_ATTR_MASK) == FILE_ATTR_AUDIO)
++        {
++            ret = playlist_insert_context_add(ctx, path);
++            if (ret < 0)
++                break;
++            yield();
++        }
++    }
++
++    closedir(dir);
++    path[len] = '\0';
++    return ret;
++}
++
++static int shuffle_all_tracks(void *param)
++{
++    (void)param;
++    char path[MAX_PATH + 1];
++    struct playlist_insert_context ctx;
++
++    DIR *d = opendir("/Music");
++    if (d)
++    {
++        closedir(d);
++        strcpy(path, "/Music");
++    }
++    else
++    {
++        strcpy(path, "/");
++    }
++
++    splash(0, ID2P(LANG_WAIT));
++    audio_stop();
++    playlist_create(NULL, NULL);
++
++    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST,
++                                       false, true) >= 0)
++    {
++        cpu_boost(true);
++        shuffle_scan_dir(path, strlen(path), &ctx, 0);
++        cpu_boost(false);
++        playlist_insert_context_release(&ctx);
++    }
++
++    if (playlist_amount() > 0)
++    {
++        global_settings.playlist_shuffle = true;
++        playlist_shuffle(current_tick, -1);
++        playlist_set_modified(NULL, true);
++        playlist_start(0, 0, 0);
++        return GO_TO_WPS;
++    }
++
++    splash(HZ, "No audio files found");
++    return GO_TO_ROOT;
++}
++#endif
++
+ /* These are all static const'd from apps/menus/ *.c
+    so little hack so we can use them */
+ extern struct menu_item_ex
+@@ -500,6 +611,9 @@ static const struct root_items items[] = {
+     [GO_TO_PLAYLIST_VIEWER] = { playlist_view, NULL, &playlist_options },
+     [GO_TO_SYSTEM_SCREEN] = { miscscrn, &info_menu, &system_menu },
+     [GO_TO_SHORTCUTMENU] = { do_shortcut_menu, NULL, NULL },
++#ifdef YOTON_YM03
++    [GO_TO_SHUFFLE_ALL] = { shuffle_all_tracks, NULL, &playback_settings },
++#endif
+ 
+ };
+ #define NUM_ITEMS (int)(sizeof(items)/sizeof(*items))
+@@ -510,6 +624,10 @@ static int item_callback(int action,
+ 
+ MENUITEM_RETURNVALUE(shortcut_menu, ID2P(LANG_SHORTCUTS), GO_TO_SHORTCUTMENU,
+                         NULL, Icon_Bookmark);
++#ifdef YOTON_YM03
++MENUITEM_RETURNVALUE(shuffle_all, (unsigned char *)"Shuffle All",
++                        GO_TO_SHUFFLE_ALL, NULL, Icon_Playlist);
++#endif
+ 
+ MENUITEM_RETURNVALUE(file_browser, ID2P(LANG_DIR_BROWSER), GO_TO_FILEBROWSER,
+                         NULL, Icon_file_view_menu);
+@@ -560,6 +678,9 @@ static struct menu_table menu_table[] = {
+     { "database", &db_browser },
+ #endif
+     { "wps", &wps_item },
++#ifdef YOTON_YM03
++    { "shuffle_all", &shuffle_all },
++#endif
+     { "settings", &menu_ },
+ #ifdef HAVE_RECORDING
+     { "recording", &rec },
+diff --git a/apps/root_menu.h b/apps/root_menu.h
+index 4c4a8146..60c20f80 100644
+--- a/apps/root_menu.h
++++ b/apps/root_menu.h
+@@ -63,7 +63,10 @@ enum {
+     GO_TO_PLAYLISTS_SCREEN,
+     GO_TO_PLAYLIST_VIEWER,
+     GO_TO_SYSTEM_SCREEN,
+-    GO_TO_SHORTCUTMENU
++    GO_TO_SHORTCUTMENU,
++#ifdef YOTON_YM03
++    GO_TO_SHUFFLE_ALL
++#endif
+ };
+ #ifndef PLUGIN
+ extern struct menu_item_ex root_menu_;
+diff --git a/apps/settings_list.c b/apps/settings_list.c
+index 7a6170a7..d0e3067a 100644
+--- a/apps/settings_list.c
++++ b/apps/settings_list.c
+@@ -1411,7 +1411,11 @@ const struct settings_list settings[] = {
+ #elif MEMORYSIZE > 2
+                   10000,
+ #elif MEMORYSIZE < 2
++#ifdef YOTON_YM03
++                  2000,
++#else
+                   500,
++#endif
+ #else
+                   1000,
+ #endif
+-- 
+2.53.0
+
