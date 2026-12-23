@@ -57,6 +57,8 @@ RESIDENT_SEC = re.compile(
     # built-in MP3 decoder's per-frame glue (profiled: it evicted the
     # decoder's pages every frame)
     r"|builtin_mp3_run|audio_codec_update_elapsed|adjust_mp3entry|hdr_compare"
+    # DMA/IRQ callbacks (also run inside pcm_pager_poll in MemManage)
+    r"|fp14_cos|audio_queue_post|button_queue_try_post|beep_get_more"
     # host test-mode tick hook (runs every tick)
     r"|ym03_wps_profile_tick)$")
 
@@ -119,7 +121,7 @@ def kind(insec):
 # share a slot with the data they are compared against and every access
 # faults twice (profiled: tolower() in strcasecmp() over setting names and
 # file extensions, ~20000 faults while loading settings).
-RESIDENT_RO = re.compile(r"^\.rodata\.(_ctype_)$")
+RESIDENT_RO = re.compile(r"^\.rodata\.(_ctype_|sin_table)$")
 
 
 def pageable(sec):
@@ -189,7 +191,7 @@ def pack(lst, allow_span=False):
             pages[-1].append(s)
             used[-1] = PAGE
             pages.append([("span",)])     # marker: continuation page
-            used.append(sz - PAGE)
+            used.append(PAGE)             # write_pages_lds() skips ("span",) pages
             continue
         if used[-1] + sz > PAGE:
             pages.append([])
