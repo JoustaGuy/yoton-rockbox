@@ -107,6 +107,27 @@ def main():
     if os.path.exists(ym03_copy):
         os.remove(ym03_copy)
 
+    # Remove bitmap theme assets (cabbiev2 backdrops/WPS/icons/fonts demand
+    # ~96+ KiB of RGB565 buflib RAM vs ~62 KiB total audiobuffer, starving
+    # playback and leaving WPS black). Keep only text-only rockbox_failsafe.*
+    # so Rockbox uses zero-RAM built-in 08-Rockfont, built-in icons, and
+    # solid/gradient UI colors.
+    for empty_dir in ("backdrops", "fonts", "icons", "themes"):
+        d = os.path.join(rb, empty_dir)
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+
+    wps_dir = os.path.join(rb, "wps")
+    if os.path.isdir(wps_dir):
+        for entry in os.listdir(wps_dir):
+            if not entry.startswith("rockbox_failsafe."):
+                p = os.path.join(wps_dir, entry)
+                if os.path.isdir(p):
+                    shutil.rmtree(p)
+                else:
+                    os.remove(p)
+
     # Prune unusable overlay plugin stubs.
     removed = []
     rocks_dir = os.path.join(rb, "rocks")

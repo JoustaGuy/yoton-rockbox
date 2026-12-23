@@ -18,7 +18,8 @@ cover the current state of the port and daily-driver optimizations).
 * `tools/ym03_pagelink.py` – links the demand-paged firmware (resident image +
   page store) using the profiled hot-section list `tools/ym03_hot.txt`.
 * `tools/ym03_sdcard.py` – compiles the codecs and plugins that fit in RAM and
-  assembles a ready-to-copy `.rockbox/` folder for the microSD card.
+  assembles a lean, ready-to-copy `.rockbox/` folder for the microSD card
+  (stripping bitmap theme assets like `cabbiev2` that exceed YM03's RAM).
 * `tools/ym03_install.py` – stages Rockbox to NOR and installs/restores the boot
   stub (`stage`, `flash-stub --i-have-a-backup`, `restore-vendor`).
 * `tools/ym03_maintest.py` – boots a build from RAM in test mode and reads the
@@ -61,7 +62,7 @@ python3 tools/ym03_pagelink.py build/ym03-main link
 # 3. Build all USB/NOR helper payloads and the two-stage NOR boot stub
 make -C payloads
 
-# 4. Assemble .rockbox/ (loadable codecs, working plugins, themes/fonts)
+# 4. Assemble lean .rockbox/ (loadable codecs, working plugins, failsafe WPS)
 python3 tools/ym03_sdcard.py build/ym03-main sd-card
 ```
 
@@ -130,6 +131,11 @@ Rockbox enumerates over USB as `10d6:1157` (`Rockbox media player`).
   first.
 * Copy the `sd-card/.rockbox` folder generated in step 4 above to the root of
   your FAT32 microSD card, along with your music, then safely unmount/eject.
+* **Theme / RAM note:** Avoid bitmap backdrops, custom `.fnt` fonts, or full
+  bitmap themes like `cabbiev2` (its RGB565 bitmaps alone require ~96 KiB vs.
+  the YM03's ~62 KiB `buflib` audio pool and will starve playback / blank WPS).
+  Solid/gradient UI colors, built-in `08-Rockfont`, and built-in monochrome
+  icons use zero extra RAM.
 
 ## Boot Keys & Recovery
 
