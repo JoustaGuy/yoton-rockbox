@@ -1,0 +1,105 @@
+From fa5d331bf29c34b986fb7ee6e5f00af4479c49cc Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 19:16:24 -0500
+Subject: [PATCH] yotonym03: wire USB power/charging detection, 4.8 V BATADC
+ scale, and keypress filter default
+
+Implement power_input_status() using PMU_STAT bit 30 / PMU_VBUSADC (matching
+usb-atj2157.c) and charging_state() using hardware PMU_CHGCTL bit 18 (verified
+against vendor KEY.DRV; read-only monitoring without forcing charger enable).
+
+Align _battery_voltage() to the 10-bit 4.8 V ATJ21xx BATADC scale ((raw*4800)>>10,
+4.6875 mV/LSB matching KEY.DRV 885=~4.15 V full and 640=3.00 V empty) and enable
+backlight_filter_first_keypress by default on YM03 since it has no physical Hold
+switch.
+---
+ apps/settings_list.c                          |  7 ++++++-
+ firmware/export/atj2157.h                     |  4 +++-
+ .../arm/atj2157/yotonym03/power-yotonym03.c   | 19 +++++++++++--------
+ 3 files changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/apps/settings_list.c b/apps/settings_list.c
+index d0e3067a..97fa717e 100644
+--- a/apps/settings_list.c
++++ b/apps/settings_list.c
+@@ -1523,7 +1523,12 @@ const struct settings_list settings[] = {
+ 
+ #ifdef HAVE_BACKLIGHT
+     OFFON_SETTING(0, bl_filter_first_keypress,
+-                  LANG_BACKLIGHT_FILTER_FIRST_KEYPRESS, false,
++                  LANG_BACKLIGHT_FILTER_FIRST_KEYPRESS,
++#ifdef YOTON_YM03
++                  true,
++#else
++                  false,
++#endif
+                   "backlight filters first keypress", NULL),
+ #ifdef HAVE_REMOTE_LCD
+     OFFON_SETTING(0, remote_bl_filter_first_keypress,
+diff --git a/firmware/export/atj2157.h b/firmware/export/atj2157.h
+index a00a746e..c3a239e0 100644
+--- a/firmware/export/atj2157.h
++++ b/firmware/export/atj2157.h
+@@ -65,9 +65,11 @@
+ 
+ /* PMU (power, ADCs) */
+ #define PMU_BASE            0xc0010000
++#define PMU_CHGCTL          ATJ_REG(PMU_BASE + 0x10)   /* bit 18: charger enable */
+ #define PMU_CTL0            ATJ_REG(PMU_BASE + 0x20)   /* power-off sequence */
+-#define PMU_STAT            ATJ_REG(PMU_BASE + 0x28)
++#define PMU_STAT            ATJ_REG(PMU_BASE + 0x28)   /* bit 30: VBUS present */
+ #define PMU_BATADC          ATJ_REG(PMU_BASE + 0x3c)   /* 10 bit */
++#define PMU_VBUSADC         ATJ_REG(PMU_BASE + 0x40)   /* 10 bit */
+ #define PMU_LRADC(n)        ATJ_REG(PMU_BASE + 0x50 + 4 * ((n) - 1)) /* 10 bit */
+ 
+ /* RTC / watchdog */
+diff --git a/firmware/target/arm/atj2157/yotonym03/power-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/power-yotonym03.c
+index d468eb40..122d26bc 100644
+--- a/firmware/target/arm/atj2157/yotonym03/power-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/power-yotonym03.c
+@@ -21,9 +21,9 @@
+ #include "powermgmt.h"
+ 
+ /*
+- * Battery levels in mV. The BATADC scale is not calibrated yet: the vendor
+- * KEY.DRV treats raw 885 as "full" and 640 as "empty"; a fresh unit reads
+- * about 892. Assume 4.2 V at 900 until measured.
++ * Battery levels in mV. Vendor KEY.DRV treats raw PMU_BATADC 885 as full
++ * (~4.15 V) and 640 as empty/pre-charge (3.00 V), matching the standard
++ * 10-bit 4.8 V BATADC full-scale reference (4800 mV / 1024 = 4.6875 mV/LSB).
+  */
+ unsigned short battery_level_disksafe = 3400;
+ unsigned short battery_level_shutoff = 3300;
+@@ -34,21 +34,24 @@ unsigned short percent_to_volt_charge[11] =
+ 
+ int _battery_voltage(void)
+ {
+-    return (PMU_BATADC & 0x3ff) * 4200 / 900;
++    return ((PMU_BATADC & 0x3ff) * 4800) >> 10;
+ }
+ 
+ void power_init(void)
+ {
+ }
+ 
+-bool charging_state(void)
++unsigned int power_input_status(void)
+ {
+-    return false;
++    if ((PMU_STAT & (1u << 30)) || (PMU_VBUSADC & 0x3ff) > 0x200)
++        return POWER_INPUT_USB_CHARGER;
++    return POWER_INPUT_NONE;
+ }
+ 
+-unsigned int power_input_status(void)
++bool charging_state(void)
+ {
+-    return POWER_INPUT_NONE;
++    return (power_input_status() & POWER_INPUT_USB_CHARGER) &&
++           ((PMU_CHGCTL & (1u << 18)) != 0);
+ }
+ 
+ void power_off(void)
+-- 
+2.53.0
+

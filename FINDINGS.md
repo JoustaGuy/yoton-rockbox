@@ -337,8 +337,8 @@ out briefly while browsing (176 KB/s vs a ~7 KB file ring).
 
 ## 14. Daily-driver optimization & bug fixes (2026-12-23)
 
-Patches `0005`–`0017` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, and SRAM0 headroom
-while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
+Patches `0005`–`0019` and `tools/ym03_pagelink.py` fixes address audio quality, playback stability, power behavior, and
+SRAM0 headroom while preserving full `.rock` plugin ABI compatibility (`rockbox_api = 0x604`):
 
 **Audio hardware & volume (`0007`, `0008`).** Matched the stock `AUD_DEV.DRV` DAC/PA setup (`DAC(4) |= 0x80` 16-bit
 FIFO mode, `DAC(0x28)` PA gain 7 + bit 27, `DAC(0x30)` PA bias, `DAC(0)` OSR=2, `0xbf` gain ceiling) and replaced
@@ -381,5 +381,14 @@ and ReplayGain); right-sized small-RAM BSS tables (`MAX_PLAYLIST_ENTRIES = 32`, 
 `MAX_FILETYPES = 112`, `MAX_VIEWERS = 24`, `usb_stack = 2048 B`); trimmed `.stack` from 6 KiB to 4.5 KiB (2.5 KiB
 measured live stress peak); and added dual-ADC button chords plus Blackjack keymap.
 
-**Measured release result:** resident image `63,816 B` (down from `75,972 B`), NOR page store `368 KiB` (46/53 pages,
-7 pages free), `audiobuffer = 61.91 KiB` (63,392 B — 2.79× the original `22.19 KiB`, giving a ~45 KiB file ring).
+**LCD sleep & power monitoring (`0018`, `0019`).** Wired `lcd_enable(true/false)` into `backlight_hw_on()` /
+`backlight_hw_off()` so the ST7735S panel enters `SLPIN` when the backlight turns off (halting idle `scroll_engine` /
+WPS redraws), and replaced `lcd_enable()`'s 120 ms/10 ms busy-wait `mdelay()` loops with cooperative `sleep()` in
+thread context (BASEPRI == 0, IPSR == 0) so waking the screen never underruns the 98–107 ms `pcmbuf_static` window
+(keeping `mdelay()` fallback for IRQ-disabled panic paths). Wired `power_input_status()` to PMU VBUS (`PMU_STAT`
+bit 30 / `PMU_VBUSADC`) and `charging_state()` to hardware `PMU_CHGCTL` bit 18 (read-only monitoring verified against
+vendor `KEY.DRV`), aligned `_battery_voltage()` to the 10-bit 4.8 V BATADC scale (`(raw * 4800) >> 10`, 4.6875 mV/LSB
+matching `KEY.DRV` 885 ≈ 4.15 V full / 640 = 3.00 V empty), and enabled `bl_filter_first_keypress` by default on YM03.
+
+**Measured release result:** resident image `64,056 B` (down from `75,972 B`), NOR page store `384 KiB` (48/53 pages,
+5 pages / 40 KiB free), `audiobuffer = 61.69 KiB` (63,168 B — 2.78× the original `22.19 KiB`, giving a ~45 KiB file ring).

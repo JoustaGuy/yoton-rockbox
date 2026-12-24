@@ -1,0 +1,94 @@
+From fa31bffc00b0de8e4ee62cde4e8d039654a6ba40 Mon Sep 17 00:00:00 2001
+From: JoustaGuy <>
+Date: Wed, 23 Dec 2026 19:15:47 -0500
+Subject: [PATCH] yotonym03: sleep ST7735S LCD with backlight and yield during
+ wake delay
+
+Wire lcd_enable(true/false) into backlight_hw_on()/backlight_hw_off() so
+the ST7735S panel enters SLPIN when the backlight turns off (stopping idle
+scroll_engine/WPS frame draws and saving battery) and wakes cleanly before
+re-enabling the LED.
+
+Replace the 120 ms/10 ms busy-wait mdelay() loops in lcd_enable() with
+cooperative sleep() when called from normal thread context (BASEPRI == 0,
+IPSR == 0), preventing PCM underruns across the 98-107 ms pcmbuf_static
+window on screen wake-up while preserving mdelay() fallback for panic paths.
+---
+ .../arm/atj2157/yotonym03/backlight-yotonym03.c   |  7 +++++++
+ .../target/arm/atj2157/yotonym03/lcd-yotonym03.c  | 15 ++++++++++++---
+ 2 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/firmware/target/arm/atj2157/yotonym03/backlight-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/backlight-yotonym03.c
+index 6b1e3071..7b4f59c8 100644
+--- a/firmware/target/arm/atj2157/yotonym03/backlight-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/backlight-yotonym03.c
+@@ -19,6 +19,7 @@
+ #include "system.h"
+ #include "backlight.h"
+ #include "backlight-target.h"
++#include "lcd.h"
+ 
+ #define PIN_BL      22
+ #define BL_PWM      4
+@@ -37,6 +38,9 @@ bool backlight_hw_init(void)
+ 
+ void backlight_hw_on(void)
+ {
++#ifdef HAVE_LCD_ENABLE
++    lcd_enable(true);
++#endif
+     PWM_DUTY(BL_PWM) = (PWM_DUTY(BL_PWM) & ~0xffff) | bl_level;
+     PWM_CTL(BL_PWM) = (PWM_CTL(BL_PWM) & ~3) | 0x1c;
+     MFP_CTL(PIN_BL) = (MFP_CTL(PIN_BL) & ~0xdf) | 0x10;   /* PWM function */
+@@ -46,6 +50,9 @@ void backlight_hw_off(void)
+ {
+     MFP_CTL(PIN_BL) = (MFP_CTL(PIN_BL) & ~MFP_FUNC_MASK) | MFP_GPIO_OUT;
+     atj_gpio_set(PIN_BL, 0);
++#ifdef HAVE_LCD_ENABLE
++    lcd_enable(false);
++#endif
+ }
+ 
+ void backlight_hw_brightness(int brightness)
+diff --git a/firmware/target/arm/atj2157/yotonym03/lcd-yotonym03.c b/firmware/target/arm/atj2157/yotonym03/lcd-yotonym03.c
+index c079111e..253dfd00 100644
+--- a/firmware/target/arm/atj2157/yotonym03/lcd-yotonym03.c
++++ b/firmware/target/arm/atj2157/yotonym03/lcd-yotonym03.c
+@@ -144,6 +144,14 @@ bool lcd_active(void)
+     return lcd_on;
+ }
+ 
++static void lcd_delay_ms(unsigned ms)
++{
++    if (irq_enabled() && is_thread_context())
++        sleep((HZ * ms + 999) / 1000 + 1);
++    else
++        mdelay(ms);
++}
++
+ void lcd_enable(bool enable)
+ {
+     if (enable == lcd_on)
+@@ -152,15 +160,16 @@ void lcd_enable(bool enable)
+     if (enable)
+     {
+         lcm_cmd(0x11);
+-        mdelay(120);
++        lcd_delay_ms(120);
+         lcm_cmd(0x29);
+         lcd_on = true;
+-        send_event(LCD_EVENT_ACTIVATION, NULL);
++        if (irq_enabled() && is_thread_context())
++            send_event(LCD_EVENT_ACTIVATION, NULL);
+     }
+     else
+     {
+         lcm_cmd(0x28);
+-        mdelay(10);
++        lcd_delay_ms(10);
+         lcm_cmd(0x10);
+         lcd_on = false;
+     }
+-- 
+2.53.0
+

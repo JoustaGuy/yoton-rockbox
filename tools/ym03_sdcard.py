@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Build fitting codecs/plugins and assemble a .rockbox/ directory for the SD card.
+"""Build fitting codecs/plugins and assemble a lean .rockbox/ tree for the SD card.
 
   python3 tools/ym03_sdcard.py BUILDDIR OUTDIR
 
 Compiles all loadable codecs and plugins that fit in the YM03's memory limits
 (ignoring oversized targets that fail to link), runs Rockbox's buildzip.pl to
-populate OUTDIR/.rockbox/ (codecs, plugins, themes, fonts, icons, codepages,
-viewers.config), and prunes overlay-only plugin stubs that cannot run on YM03.
+populate OUTDIR/.rockbox/ (codecs, plugins, codepages, viewers.config, failsafe
+WPS), strips heavy bitmap themes (cabbiev2 backdrops/icons/WPS) that exceed
+YM03's ~62 KiB buflib RAM, compiles 6 safe .fnt font options, prunes unusable
+overlay-only plugin stubs, and creates OUTDIR/Playlists/.
 
 OUTDIR can be a local staging folder (e.g. sd-card) or the mount point of a
 FAT32-formatted microSD card.
@@ -126,6 +128,7 @@ def main():
     )
 
     rb = os.path.join(outdir, ".rockbox")
+    os.makedirs(os.path.join(outdir, "Playlists"), exist_ok=True)
 
     # Firmware lives in NOR, not on the SD card.
     ym03_copy = os.path.join(rb, "rockbox.ym03")
